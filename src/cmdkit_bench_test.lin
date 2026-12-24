@@ -1,0 +1,90 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchProcNetTcpSample() -> String {
+	"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\r\n" + "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1\r\n" + "   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 101 1\r\n" + "   2: 0100007F:9A12 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 102 1\r\n" + "   3: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 103 1\r\n" + "   4: 0000000000000000FFFF00000100007F:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 104 1\r\n" + "   5: 00000000:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 105 1\r\n" + "   6: 0100007F:18EB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 106 1\r\n" + "   7: 0100007F:A1B2 0100007F:18EB 01 00000000:00000000 00:00000000 00000000  1000        0 107 1\r\n"
+}
+
+fun BenchSsSample() -> String {
+	"State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process\n" + "LISTEN 0      128          0.0.0.0:8080       0.0.0.0:*    users:((\"nginx\",pid=1234,fd=6))\n" + "LISTEN 0      511             [::]:443           [::]:*    users:((\"caddy\",pid=5678,fd=7))\n" + "LISTEN 0      128        127.0.0.1:5432       0.0.0.0:*\n" + "ESTAB  0      0          127.0.0.1:8080     127.0.0.1:51234\n" + "LISTEN 0      511        127.0.0.1:6379       0.0.0.0:*    users:((\"redis-server\",pid=2345,fd=8))\n" + "LISTEN 0      128            [::1]:3000          [::]:*    users:((\"node\",pid=9876,fd=21))\n" + "TIME-WAIT 0   0          127.0.0.1:51234    127.0.0.1:8080\n"
+}
+
+fun BenchLsofSample() -> String {
+	"COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n" + "node    12345 user   22u  IPv6 0x1234567890abcdef      0t0  TCP *:8080 (LISTEN)\n" + "postgres 5678 user    7u  IPv4 0xabcdef1234567890      0t0  TCP 127.0.0.1:5432 (LISTEN)\n" + "ruby     9999 user    9u  IPv6 0x1111111111111111      0t0  TCP [::1]:3000 (LISTEN)\n" + "curl     2222 user    5u  IPv4 0x2222222222222222      0t0  TCP 127.0.0.1:50000->127.0.0.1:8080 (ESTABLISHED)\n"
+}
+
+fun BenchNetstatSample() -> String {
+	"\r\nActive Connections\r\n\r\n" + "  Proto  Local Address          Foreign Address        State           PID\r\n" + "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1024\r\n" + "  TCP    127.0.0.1:8080         127.0.0.1:50000        TIME_WAIT       0\r\n" + "  TCP    [::]:443               [::]:0                 LISTENING       4567\r\n" + "  UDP    0.0.0.0:5353           *:*                                    2000\r\n"
+}
+
+@Bench
+fun BenchParseLinuxProcNetTcp(b: ^testing.Bench) {
+	let sample = BenchProcNetTcpSample()
+	b.SetBytes(sample.Len())
+	b.Iter(() => {
+		match ParseLinuxProcNetTcp(sample) {
+			.Ok(rows) => b.Keep(rows.Len())
+			.Err(e) => panic ("cmdkit bench: ParseLinuxProcNetTcp failed: " + e.ToString())
+		}
+	})
+}
+
+@Bench
+fun BenchParseSsListeners(b: ^testing.Bench) {
+	let sample = BenchSsSample()
+	b.SetBytes(sample.Len())
+	b.Iter(() => {
+		match ParseSsListeners(sample) {
+			.Ok(rows) => b.Keep(rows.Len())
+			.Err(e) => panic ("cmdkit bench: ParseSsListeners failed: " + e.ToString())
+		}
+	})
+}
+
+@Bench
+fun BenchParseLsofAndNetstat(b: ^testing.Bench) {
+	let lsofSample = BenchLsofSample()
+	let netstatSample = BenchNetstatSample()
+	b.SetBytes(lsofSample.Len() + netstatSample.Len())
+	b.Iter(() => {
+		let c1 = match ParseLsofListeners(lsofSample) {
+			.Ok(rows) => rows.Len()
+			.Err(e) => panic ("cmdkit bench: ParseLsofListeners failed: " + e.ToString())
+		}
+		let c2 = match ParseWindowsNetstat(netstatSample) {
+			.Ok(rows) => rows.Len()
+			.Err(e) => panic ("cmdkit bench: ParseWindowsNetstat failed: " + e.ToString())
+		}
+		b.Keep(c1 + c2)
+	})
+}
+
+@Bench
+fun BenchValidateCommandSpec(b: ^testing.Bench) {
+	let env: Map[String, String] = [:]
+	env.Set("PATH", "/usr/bin:/bin")
+	env.Set("LANG", "C.UTF-8")
+	env.Set("LC_ALL", "C.UTF-8")
+	let spec = CommandSpec{
+		program: "systemctl"
+		args: ["--user", "status", "postgresql@16.service", "--no-pager", "--lines=20"]
+		cwd: "/var/run"
+		env: env
+	}
+	let policy = ExecPolicy{
+		allowedPrograms: ["lsof", "ss", "netstat", "systemctl", "brew", "launchctl"]
+		allowedEnvKeys: ["PATH", "HOME", "LANG", "LC_ALL"]
+		requireAllowlist: true
+	}
+	b.Iter(() => {
+		match ValidateCommandSpec(spec, policy) {
+			.Ok(_) => {}
+			.Err(e) => panic ("cmdkit bench: ValidateCommandSpec failed: " + e.ToString())
+		}
+		match ValidateServiceName("postgresql@16.service") {
+			.Ok(_) => b.Keep(1)
+			.Err(e) => panic ("cmdkit bench: ValidateServiceName failed: " + e.ToString())
+		}
+	})
+}

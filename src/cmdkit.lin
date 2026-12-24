@@ -7,7 +7,7 @@
 //! - Sans-IO listening table parsers work on every target including `wasm32`, `js`, and `bare`.
 
 /// Current package version.
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.1.1"
 
 /// Default maximum combined stdout/stderr capture size (1 MiB).
 pub const DEFAULT_MAX_OUTPUT_BYTES: I64 = 1_048_576
