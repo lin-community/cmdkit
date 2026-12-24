@@ -1,0 +1,55 @@
+//! Safe process termination and port-release helpers with init/system PID guardrails.
+
+fun KillPidForOs(runner: CommandRunner, osName: String, pid: I64, force: Bool) -> Unit ! CmdKitError {
+	if pid <= 1 {
+		return .Err(CmdKitError.New(.Forbidden, "refusing to kill protected or invalid pid: " + pid.ToString()))
+	}
+	let spec = if osName == "windows" {
+		let args: List[String] = ["/PID", pid.ToString()]
+		if force {
+			args.Push("/F")
+		}
+		CommandSpec{ program: "taskkill"; args: args }
+	} else if osName == "linux" || osName == "macos" || osName == "freebsd" || osName == "android" || osName == "openbsd" || osName == "netbsd" {
+		let sig = if force { "-KILL" } else { "-TERM" }
+		CommandSpec{ program: "kill"; args: [sig, pid.ToString()] }
+	} else {
+		return .Err(CmdKitError.New(.Unsupported, "KillPid is unsupported on host OS: " + osName))
+	}
+	let out = try runner.run(spec)
+	if out.exitCode != 0 {
+		let detail = if out.stderr.Trim().Len() > 0 { out.stderr.Trim() } else { out.stdout.Trim() }
+		return .Err(CmdKitError.New(.CommandFailed, "failed to kill pid " + pid.ToString() + ": " + detail))
+	}
+	.Ok(.())
+}
+
+/// Sends a termination signal to `pid` using the host OS command (`kill` / `taskkill`).
+///
+/// Hard guardrail: unconditionally rejects `pid <= 1` with `CmdKitErrorKind.Forbidden` without
+/// invoking `runner`.
+pub fun KillPid(runner: CommandRunner, pid: I64, force: Bool) -> Unit ! CmdKitError {
+	KillPidForOs(runner, PlatformHostOs(), pid, force)
+}
+
+fun ReleasePortFromOwner(runner: CommandRunner, osName: String, ownerOpt: ?PortBinding, port: I64, force: Bool) -> Bool ! CmdKitError {
+	let owner = match ownerOpt {
+		.Some(o) => o
+		.None => return .Ok(false)
+	}
+	if owner.pid <= 1 {
+		return .Err(CmdKitError.New(.Forbidden, "cannot release port " + port.ToString() + ": owner pid is unavailable or protected (" + owner.pid.ToString() + ")"))
+	}
+	try KillPidForOs(runner, osName, owner.pid, force)
+	.Ok(true)
+}
+
+/// Finds the process listening on `port` and terminates it if present and safe (`pid > 1`).
+///
+/// Returns `true` when an owning process was terminated, `false` when no listener occupied `port`,
+/// and `CmdKitErrorKind.Forbidden` when the listener's PID is unavailable (`0`) or protected (`<= 1`).
+pub fun ReleasePort(runner: CommandRunner, port: I64, force: Bool) -> Bool ! CmdKitError {
+	try ValidatePort(port)
+	let ownerOpt = try FindPortOwner(runner, port)
+	ReleasePortFromOwner(runner, PlatformHostOs(), ownerOpt, port, force)
+}

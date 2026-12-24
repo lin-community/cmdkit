@@ -1,0 +1,137 @@
+//! Local TCP port probing, readiness polling, and cross-platform listener discovery.
+
+/// Allocates an ephemeral TCP port by binding `host:0`, reading the assigned port, and closing.
+pub fun FindFreePort(host: String) -> I64 ! CmdKitError {
+	try ValidateHost(host)
+	PlatformFindFreePort(host)
+}
+
+/// Returns `true` if a TCP connection to `host:port` succeeds within `timeoutMs`.
+///
+/// Returns `false` for invalid hosts, out-of-range ports (`1..=65535`), or targets without networking.
+pub fun IsPortOpen(host: String, port: I64, timeoutMs: I64) -> Bool {
+	if host.Len() == 0 || ContainsNulByte(host) { return false }
+	if port < 1 || port > 65535 { return false }
+	if !PlatformHasNet() { return false }
+	PlatformTcpProbe(host, port, timeoutMs)
+}
+
+/// Polls `host:port` until it accepts TCP connections or `timeoutMs` elapses.
+///
+/// Returns `CmdKitErrorKind.InvalidInput` for bad arguments, `.Unsupported` when networking is
+/// unavailable on the target, or `.Timeout` when the deadline expires.
+pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> Unit ! CmdKitError {
+	try ValidateHost(host)
+	try ValidatePort(port)
+	if timeoutMs < 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "timeoutMs must be non-negative"))
+	}
+	if pollMs < 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "pollMs must be non-negative"))
+	}
+	if !PlatformHasNet() {
+		return .Err(CmdKitError.New(.Unsupported, "TCP networking is not supported on this target"))
+	}
+	let stepMs = if pollMs == 0 { 10 } else { pollMs }
+	let startNs = PlatformNowNanos()
+	let deadlineNs = startNs + timeoutMs * 1_000_000
+	for true {
+		let nowNs = PlatformNowNanos()
+		let remMs = if timeoutMs == 0 { 50 } else { (deadlineNs - nowNs) / 1_000_000 }
+		let probeMs = if remMs > 200 {
+			200
+		} else if remMs < 50 && timeoutMs >= 50 {
+			50
+		} else if remMs <= 0 {
+			50
+		} else {
+			remMs
+		}
+		if PlatformTcpProbe(host, port, probeMs) { return .Ok(.()) }
+		let afterNs = PlatformNowNanos()
+		if afterNs >= deadlineNs {
+			return .Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
+		}
+		let leftMs = (deadlineNs - afterNs) / 1_000_000
+		if leftMs <= 0 {
+			return .Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
+		}
+		let sleepMs = if leftMs < stepMs { leftMs } else { stepMs }
+		PlatformSleepMillis(sleepMs)
+	}
+	.Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
+}
+
+/// Lists listening TCP sockets on the current host.
+///
+/// Prefers zero-subprocess `/proc/net/tcp` and `/proc/net/tcp6` on Linux, falling back to
+/// `ss -ltnp` when `/proc` is unavailable. Uses `lsof` on macOS and `netstat -ano` on Windows.
+pub fun ListListeningPorts(runner: CommandRunner) -> List[PortBinding] ! CmdKitError {
+	let osName = PlatformHostOs()
+	if osName == "linux" {
+		let combined: List[PortBinding] = []
+		var readAny = false
+		if let .Some(v4Text) = PlatformReadTextFile("/proc/net/tcp") {
+			readAny = true
+			let v4 = try ParseLinuxProcNetTcp(v4Text)
+			var i: I64 = 0
+			for i < v4.Len() {
+				combined.Push(v4[i])
+				i += 1
+			}
+		}
+		if let .Some(v6Text) = PlatformReadTextFile("/proc/net/tcp6") {
+			readAny = true
+			let v6 = try ParseLinuxProcNetTcp(v6Text)
+			var i: I64 = 0
+			for i < v6.Len() {
+				combined.Push(v6[i])
+				i += 1
+			}
+		}
+		if readAny { return .Ok(combined) }
+		let out = try runner.run(CommandSpec{ program: "ss"; args: ["-ltnp"] })
+		if out.exitCode != 0 {
+			return .Err(CmdKitError.New(.CommandFailed, "ss failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+		}
+		return ParseSsListeners(out.stdout)
+	}
+	if osName == "macos" {
+		let out = try runner.run(CommandSpec{ program: "lsof"; args: ["-nP", "-iTCP", "-sTCP:LISTEN"] })
+		if out.exitCode != 0 {
+			return .Err(CmdKitError.New(.CommandFailed, "lsof failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+		}
+		return ParseLsofListeners(out.stdout)
+	}
+	if osName == "windows" {
+		let out = try runner.run(CommandSpec{ program: "netstat"; args: ["-ano"] })
+		if out.exitCode != 0 {
+			return .Err(CmdKitError.New(.CommandFailed, "netstat failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+		}
+		return ParseWindowsNetstat(out.stdout)
+	}
+	.Err(CmdKitError.New(.Unsupported, "ListListeningPorts is unsupported on host OS: " + osName))
+}
+
+fun FindPortOwnerFromBindings(bindings: List[PortBinding], port: I64) -> ?PortBinding {
+	var fallback: ?PortBinding = .None
+	var i: I64 = 0
+	for i < bindings.Len() {
+		let b = bindings[i]
+		if b.port == port {
+			if b.pid > 0 { return .Some(b) }
+			if fallback.IsNone() {
+				fallback = .Some(b)
+			}
+		}
+		i += 1
+	}
+	fallback
+}
+
+/// Finds the listening socket bound to `port`, preferring an entry with `pid > 0`.
+pub fun FindPortOwner(runner: CommandRunner, port: I64) -> ?PortBinding ! CmdKitError {
+	try ValidatePort(port)
+	let bindings = try ListListeningPorts(runner)
+	.Ok(FindPortOwnerFromBindings(bindings, port))
+}

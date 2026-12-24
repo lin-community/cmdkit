@@ -1,0 +1,108 @@
+//! Pure-Lin safe local command execution, port probing, listening-table parsing,
+//! and cross-platform service control toolkit.
+//!
+//! Designed for desktop shells (`grove.webview`), CLI ops tools, and AI harnesses:
+//! - Strictly passes arguments via `argv` arrays (never invokes a shell wrapper).
+//! - Zero FFI, zero raw-pointer memory access, zero external dependencies.
+//! - Sans-IO listening table parsers work on every target including `wasm32`, `js`, and `bare`.
+
+/// Current package version.
+pub const VERSION: String = "0.1.0"
+
+/// Default maximum combined stdout/stderr capture size (1 MiB).
+pub const DEFAULT_MAX_OUTPUT_BYTES: I64 = 1_048_576
+
+/// Maximum input size accepted by Sans-IO listening table parsers (16 MiB).
+pub const MAX_PARSE_INPUT_BYTES: I64 = 16_777_216
+
+/// Classification of errors returned by `cmdkit`.
+pub enum CmdKitErrorKind {
+	InvalidInput
+	Forbidden
+	NotFound
+	LimitExceeded
+	Timeout
+	Unsupported
+	CommandFailed
+	Parse
+	Io
+}
+
+def CmdKitErrorKind: Eq, ToString {
+	/// Returns `true` when both error kinds are identical.
+	pub fun Eq(self, other: CmdKitErrorKind) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	/// Returns the canonical lowercase label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.Forbidden => "forbidden"
+			.NotFound => "not_found"
+			.LimitExceeded => "limit_exceeded"
+			.Timeout => "timeout"
+			.Unsupported => "unsupported"
+			.CommandFailed => "command_failed"
+			.Parse => "parse"
+			.Io => "io"
+		}
+	}
+}
+
+/// Structured error returned by all fallible `cmdkit` APIs.
+pub struct CmdKitError {
+	pub kind: CmdKitErrorKind
+	pub message: String
+}
+
+def CmdKitError {
+	/// Creates a new `CmdKitError` with `kind` and `message`.
+	pub fun New(kind: CmdKitErrorKind, message: String) -> CmdKitError {
+		CmdKitError{ kind: kind; message: message }
+	}
+}
+
+def CmdKitError: ToString {
+	/// Formats this error as `kind: message` (or just `kind` when `message` is empty).
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return self.kind.ToString() }
+		self.kind.ToString() + ": " + self.message
+	}
+}
+
+fun ContainsNulByte(s: String) -> Bool {
+	let n = s.Len()
+	var i: I64 = 0
+	for i < n {
+		if s.ByteAt(i) == 0u8 { return true }
+		i += 1
+	}
+	false
+}
+
+fun ValidatePort(port: I64) -> Unit ! CmdKitError {
+	if port < 1 || port > 65535 {
+		return .Err(CmdKitError.New(.InvalidInput, "port must be in 1..=65535, got " + port.ToString()))
+	}
+	.Ok(.())
+}
+
+fun ValidateHost(host: String) -> Unit ! CmdKitError {
+	if host.Len() == 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "host must not be empty"))
+	}
+	if ContainsNulByte(host) {
+		return .Err(CmdKitError.New(.InvalidInput, "host contains NUL byte"))
+	}
+	.Ok(.())
+}
+
+fun StringListContains(items: List[String], target: String) -> Bool {
+	var i: I64 = 0
+	for i < items.Len() {
+		if items[i] == target { return true }
+		i += 1
+	}
+	false
+}

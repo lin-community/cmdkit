@@ -1,0 +1,23 @@
+//! Stub process adapter for targets without OS process/thread support.
+
+@file:When(!BuildTarget.HAS_PROCESS || !BuildTarget.HAS_THREADS)
+
+fun PlatformHostOs() -> String {
+	if BuildTarget.OS == .Wasi { return "wasi" }
+	"unsupported"
+}
+
+fun PlatformHasProcess() -> Bool {
+	false
+}
+
+fun PlatformNowNanos() -> I64 {
+	0
+}
+
+fun PlatformSleepMillis(_ms: I64) {
+}
+
+fun PlatformRunCommand(_spec: CommandSpec) -> CommandOutput ! CmdKitError {
+	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
+}

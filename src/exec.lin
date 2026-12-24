@@ -1,0 +1,122 @@
+//! Safe argument-array command execution policy, spec, output, and mockable runner.
+
+/// Security and resource policy enforced by `NativeRunner`.
+pub struct ExecPolicy {
+	/// Allowed executable names/paths; empty means allow only explicitly passed commands
+	/// (callers building AI Harness/Desktop bridges SHOULD populate a strict allowlist).
+	pub allowedPrograms: List[String] = []
+	pub maxOutputBytes: I64 = 1_048_576
+	pub allowedEnvKeys: List[String] = []
+	pub requireAllowlist: Bool = false
+}
+
+/// Specification for launching a child process directly via `argv` (never through a shell).
+pub struct CommandSpec {
+	pub program: String
+	pub args: List[String] = []
+	pub cwd: String = ""
+	pub env: Map[String, String] = [:]
+}
+
+/// Captured exit code and standard streams from a completed child process.
+pub struct CommandOutput {
+	pub exitCode: I64
+	pub stdout: String
+	pub stderr: String
+}
+
+def CommandOutput {
+	/// Returns `true` when the command exited with code `0`.
+	pub fun IsSuccess(self) -> Bool {
+		self.exitCode == 0
+	}
+}
+
+/// Closure-based runner abstraction for deterministic CI testing and policy auditing.
+pub struct CommandRunner {
+	pub run: (CommandSpec) -> CommandOutput ! CmdKitError
+}
+
+/// Validates a `CommandSpec` against `ExecPolicy` before launching any process.
+///
+/// Rejects NUL bytes in `program`, `args`, `cwd`, and `env`; rejects empty or `=`-containing
+/// env keys; enforces `allowedEnvKeys` when non-empty; enforces `allowedPrograms` whenever
+/// `requireAllowlist` is `true` (fail-closed) or `allowedPrograms` is non-empty.
+pub fun ValidateCommandSpec(spec: CommandSpec, policy: ExecPolicy) -> Unit ! CmdKitError {
+	if policy.maxOutputBytes <= 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "maxOutputBytes must be positive"))
+	}
+	if spec.program.Len() == 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "program must not be empty"))
+	}
+	if ContainsNulByte(spec.program) {
+		return .Err(CmdKitError.New(.InvalidInput, "program contains NUL byte"))
+	}
+	var ai: I64 = 0
+	for ai < spec.args.Len() {
+		if ContainsNulByte(spec.args[ai]) {
+			return .Err(CmdKitError.New(.InvalidInput, "argument contains NUL byte"))
+		}
+		ai += 1
+	}
+	if ContainsNulByte(spec.cwd) {
+		return .Err(CmdKitError.New(.InvalidInput, "cwd contains NUL byte"))
+	}
+	let keys = spec.env.Keys()
+	var ki: I64 = 0
+	for ki < keys.Len() {
+		let k = keys[ki]
+		if k.Len() == 0 || k.Contains("=") || ContainsNulByte(k) {
+			return .Err(CmdKitError.New(.InvalidInput, "invalid environment variable key"))
+		}
+		if let .Some(v) = spec.env.Get(k) {
+			if ContainsNulByte(v) {
+				return .Err(CmdKitError.New(.InvalidInput, "environment variable value contains NUL byte"))
+			}
+		}
+		if policy.allowedEnvKeys.Len() > 0 && !StringListContains(policy.allowedEnvKeys, k) {
+			return .Err(CmdKitError.New(.Forbidden, "environment variable key not allowed: " + k))
+		}
+		ki += 1
+	}
+	if policy.requireAllowlist || policy.allowedPrograms.Len() > 0 {
+		if !StringListContains(policy.allowedPrograms, spec.program) {
+			return .Err(CmdKitError.New(.Forbidden, "program not in allowlist: " + spec.program))
+		}
+	}
+	.Ok(.())
+}
+
+/// Checks combined stdout/stderr byte counts against `maxOutputBytes` without overflow.
+pub fun CheckOutputLimit(out: CommandOutput, maxOutputBytes: I64) -> Unit ! CmdKitError {
+	if maxOutputBytes <= 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "maxOutputBytes must be positive"))
+	}
+	let outLen = out.stdout.Len()
+	let errLen = out.stderr.Len()
+	if outLen > maxOutputBytes || errLen > maxOutputBytes - outLen {
+		return .Err(CmdKitError.New(.LimitExceeded, "command output exceeds maxOutputBytes limit of " + maxOutputBytes.ToString()))
+	}
+	.Ok(.())
+}
+
+/// Builds a native `CommandRunner` backed by `std.process.Command` enforcing `policy`.
+///
+/// Arguments are always passed verbatim as an `argv` array; no shell wrapper is ever invoked.
+/// On targets without process/thread support (e.g. `wasm32`, `js`, `bare`), valid invocations
+/// return `CmdKitErrorKind.Unsupported`.
+pub fun NativeRunner(policy: ExecPolicy) -> CommandRunner {
+	CommandRunner{
+		run: (spec) => {
+			try ValidateCommandSpec(spec, policy)
+			let out = try PlatformRunCommand(spec)
+			try CheckOutputLimit(out, policy.maxOutputBytes)
+			.Ok(out)
+		}
+	}
+}
+
+/// Wraps a caller-provided closure as a `CommandRunner` for deterministic offline testing.
+pub fun MockRunner(handler: (CommandSpec) -> CommandOutput ! CmdKitError) -> CommandRunner {
+	CommandRunner{ run: handler }
+}

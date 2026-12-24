@@ -1,0 +1,15 @@
+//! Stub network adapter for targets without TCP networking (`!HAS_NET`).
+
+@file:When(!BuildTarget.HAS_NET)
+
+fun PlatformHasNet() -> Bool {
+	false
+}
+
+fun PlatformFindFreePort(_host: String) -> I64 ! CmdKitError {
+	.Err(CmdKitError.New(.Unsupported, "TCP networking is not supported on this target"))
+}
+
+fun PlatformTcpProbe(_host: String, _port: I64, _timeoutMs: I64) -> Bool {
+	false
+}

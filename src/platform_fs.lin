@@ -1,0 +1,12 @@
+//! Native read-only filesystem helper for Linux `/proc/net/tcp*` (`HAS_FS`).
+
+@file:When(BuildTarget.HAS_FS)
+
+import std.fs
+
+fun PlatformReadTextFile(path: String) -> ?String {
+	match fs.ReadText(path) {
+		.Ok(text) => .Some(text)
+		.Err(_) => .None
+	}
+}

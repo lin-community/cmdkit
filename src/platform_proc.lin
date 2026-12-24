@@ -1,0 +1,60 @@
+//! Native process execution and host OS adapter (`HAS_PROCESS && HAS_THREADS`).
+
+@file:When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
+
+import std.io
+import std.os
+import std.process
+import std.time
+
+fun MapProcessIoError(e: io.IoError) -> CmdKitError {
+	let kind: CmdKitErrorKind = match e.kind {
+		.InvalidInput => .InvalidInput
+		.NotFound => .NotFound
+		.PermissionDenied => .Forbidden
+		.TimedOut => .Timeout
+		.Unsupported => .Unsupported
+		_ => .Io
+	}
+	CmdKitError.New(kind, e.ToString())
+}
+
+fun PlatformHostOs() -> String {
+	os.HostOs()
+}
+
+fun PlatformHasProcess() -> Bool {
+	true
+}
+
+fun PlatformNowNanos() -> I64 {
+	time.NowNanos()
+}
+
+fun PlatformSleepMillis(ms: I64) {
+	time.SleepMillis(ms)
+}
+
+fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
+	var cmd = process.Command.New(spec.program)
+	if spec.args.Len() > 0 {
+		cmd.Args(spec.args.AsSlice())
+	}
+	if spec.cwd.Len() > 0 {
+		cmd.CurrentDir(spec.cwd)
+	}
+	let keys = spec.env.Keys()
+	var ki: I64 = 0
+	for ki < keys.Len() {
+		let k = keys[ki]
+		if let .Some(v) = spec.env.Get(k) {
+			cmd.Env(k, v)
+		}
+		ki += 1
+	}
+	let out = match cmd.Output() {
+		.Ok(o) => o
+		.Err(e) => return .Err(MapProcessIoError(e))
+	}
+	.Ok(CommandOutput{ exitCode: out.status; stdout: out.stdout; stderr: out.stderr })
+}

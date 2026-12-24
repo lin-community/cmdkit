@@ -1,0 +1,47 @@
+//! Example demonstrating safe command execution, ephemeral port discovery,
+//! listener table parsing, and mocked service control with `cmdkit`.
+
+import cmdkit
+import std.strings
+
+pub fun Main() {
+	// 1. Safe allowlisted command runner (never invokes a shell wrapper).
+	let policy = cmdkit.ExecPolicy{
+		allowedPrograms: ["/bin/echo", "lsof", "ss", "netstat"]
+		maxOutputBytes: 65536
+		requireAllowlist: true
+	}
+	let runner = cmdkit.NativeRunner(policy)
+
+	// 2. Discover an ephemeral loopback port and verify it is currently closed.
+	match cmdkit.FindFreePort("127.0.0.1") {
+		.Ok(port) => {
+			let open = cmdkit.IsPortOpen("127.0.0.1", port, 100)
+			Println("free port=" + port.ToString() + " open=" + open.ToString())
+		}
+		.Err(e) => Println("FindFreePort error: " + e.ToString())
+	}
+
+	// 3. Pure Sans-IO parsing of Linux /proc/net/tcp rows (zero subprocesses).
+	let procSample = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1\n"
+	match cmdkit.ParseLinuxProcNetTcp(procSample) {
+		.Ok(bindings) => {
+			if bindings.Len() > 0 {
+				Println("parsed listener " + bindings[0].addr + ":" + bindings[0].port.ToString())
+			}
+		}
+		.Err(e) => Println("parse error: " + e.ToString())
+	}
+
+	// 4. Inspect default service backend for the host OS.
+	match cmdkit.DetectDefaultBackend() {
+		.Ok(backend) => Println("default service backend: " + backend.ToString())
+		.Err(e) => Println("backend unavailable: " + e.ToString())
+	}
+
+	// 5. Execute an allowlisted command directly via argv array.
+	match runner.run(cmdkit.CommandSpec{ program: "/bin/echo"; args: ["cmdkit ready"] }) {
+		.Ok(out) => Println(out.stdout.Trim())
+		.Err(e) => Println("command error: " + e.ToString())
+	}
+}

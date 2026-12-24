@@ -1,0 +1,66 @@
+//! Native TCP loopback probing and ephemeral port discovery (`HAS_NET`).
+
+@file:When(BuildTarget.HAS_NET)
+
+import std.io
+import std.net
+import std.time
+
+fun MapNetIoError(e: io.IoError) -> CmdKitError {
+	let kind: CmdKitErrorKind = match e.kind {
+		.InvalidInput => .InvalidInput
+		.NotFound => .NotFound
+		.PermissionDenied => .Forbidden
+		.TimedOut => .Timeout
+		.Unsupported => .Unsupported
+		_ => .Io
+	}
+	CmdKitError.New(kind, e.ToString())
+}
+
+fun PlatformHasNet() -> Bool {
+	true
+}
+
+fun ResolveFirstIp(host: String) -> net.IpAddr ! CmdKitError {
+	match net.Resolve(host) {
+		.Ok(addrs) => {
+			if addrs.Len() == 0 {
+				return .Err(CmdKitError.New(.NotFound, "no address resolved for host: " + host))
+			}
+			.Ok(addrs[0])
+		}
+		.Err(e) => .Err(MapNetIoError(e))
+	}
+}
+
+fun PlatformFindFreePort(host: String) -> I64 ! CmdKitError {
+	let ip = try ResolveFirstIp(host)
+	var listener = match net.TcpListener.Listen(net.SocketAddr.New(ip, 0u16)) {
+		.Ok(l) => l
+		.Err(e) => return .Err(MapNetIoError(e))
+	}
+	defer listener.Close()
+	let port = listener.Port() as I64
+	if port < 1 || port > 65535 {
+		return .Err(CmdKitError.New(.Io, "OS returned invalid ephemeral port"))
+	}
+	.Ok(port)
+}
+
+fun PlatformTcpProbe(host: String, port: I64, timeoutMs: I64) -> Bool {
+	let ip = match ResolveFirstIp(host) {
+		.Ok(a) => a
+		.Err(_) => return false
+	}
+	let effMs = if timeoutMs <= 0 { 100 } else { timeoutMs }
+	let opts = net.ConnectOptions{ timeout: time.Duration.FromMillis(effMs); noDelay: true }
+	match net.TcpStream.ConnectWith(net.SocketAddr.New(ip, port as U16), opts) {
+		.Ok(stream) => {
+			var s = stream
+			s.Close()
+			true
+		}
+		.Err(_) => false
+	}
+}

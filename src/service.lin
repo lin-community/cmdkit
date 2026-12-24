@@ -1,0 +1,232 @@
+//! Cross-platform local service control with strict name validation and mockable runner.
+
+import std.strings
+
+/// Supported OS service management backends.
+pub enum ServiceBackend {
+	Systemd
+	SystemdUser
+	Launchd
+	Brew
+	WindowsSc
+}
+
+def ServiceBackend: Eq, ToString {
+	/// Returns `true` when both backends match.
+	pub fun Eq(self, other: ServiceBackend) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	/// Returns the canonical lowercase backend identifier.
+	pub fun ToString(self) -> String {
+		match self {
+			.Systemd => "systemd"
+			.SystemdUser => "systemd-user"
+			.Launchd => "launchd"
+			.Brew => "brew"
+			.WindowsSc => "windows-sc"
+		}
+	}
+}
+
+/// Normalized lifecycle state of a managed service.
+pub enum ServiceState {
+	Running
+	Stopped
+	Starting
+	Unknown
+}
+
+def ServiceState: Eq, ToString {
+	/// Returns `true` when both states match.
+	pub fun Eq(self, other: ServiceState) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	/// Returns the canonical lowercase state identifier.
+	pub fun ToString(self) -> String {
+		match self {
+			.Running => "running"
+			.Stopped => "stopped"
+			.Starting => "starting"
+			.Unknown => "unknown"
+		}
+	}
+}
+
+/// Status snapshot returned by `ServiceStatus`.
+pub struct ServiceInfo {
+	pub name: String
+	pub backend: ServiceBackend
+	pub state: ServiceState
+	pub detail: String
+}
+
+/// Strictly validates a service name against `^[a-zA-Z0-9._@-]{1,128}$`.
+///
+/// Additionally rejects path traversal (`..`) and leading `-` to guard against option injection.
+pub fun ValidateServiceName(name: String) -> Unit ! CmdKitError {
+	let n = name.Len()
+	if n == 0 || n > 128 {
+		return .Err(CmdKitError.New(.InvalidInput, "service name length must be in 1..=128"))
+	}
+	if name.ByteAt(0) == b'-' {
+		return .Err(CmdKitError.New(.InvalidInput, "service name must not start with '-'"))
+	}
+	if name.Contains("..") {
+		return .Err(CmdKitError.New(.InvalidInput, "service name must not contain '..'"))
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = name.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'_' || b == b'@' || b == b'-'
+		if !ok {
+			return .Err(CmdKitError.New(.InvalidInput, "invalid character in service name"))
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Detects the default `ServiceBackend` for the host OS.
+///
+/// Returns `.Systemd` on Linux, `.Brew` on macOS, `.WindowsSc` on Windows, and `.Unsupported`
+/// on non-OS targets (`wasm32`, `js`, `bare`).
+pub fun DetectDefaultBackend() -> ServiceBackend ! CmdKitError {
+	let osName = PlatformHostOs()
+	if osName == "linux" { return .Ok(.Systemd) }
+	if osName == "macos" { return .Ok(.Brew) }
+	if osName == "windows" { return .Ok(.WindowsSc) }
+	.Err(CmdKitError.New(.Unsupported, "no default service backend for host OS: " + osName))
+}
+
+fun BuildServiceSpec(backend: ServiceBackend, action: String, name: String) -> CommandSpec {
+	match backend {
+		.Systemd => CommandSpec{ program: "systemctl"; args: [action, name] }
+		.SystemdUser => CommandSpec{ program: "systemctl"; args: ["--user", action, name] }
+		.Launchd => CommandSpec{ program: "launchctl"; args: [action, name] }
+		.Brew => CommandSpec{ program: "brew"; args: ["services", action, name] }
+		.WindowsSc => CommandSpec{ program: "sc"; args: [action, name] }
+	}
+}
+
+fun ParseSystemdState(out: CommandOutput) -> ServiceState {
+	let s = out.stdout.Trim().ToAsciiLower()
+	if s == "active" { return .Running }
+	if s == "activating" || s == "reloading" { return .Starting }
+	if s == "inactive" || s == "failed" || s == "deactivating" || s == "dead" {
+		return .Stopped
+	}
+	if out.exitCode != 0 && s.Len() == 0 { return .Stopped }
+	.Unknown
+}
+
+fun ParseLaunchdState(out: CommandOutput) -> ServiceState {
+	if out.exitCode != 0 { return .Stopped }
+	let raw = out.stdout.Trim()
+	let lower = raw.ToAsciiLower()
+	if lower.Contains("\"pid\" = ") || lower.Contains("state = running") || lower == "running" {
+		return .Running
+	}
+	if lower.Contains("starting") { return .Starting }
+	if lower.Contains("\"lastexitstatus\"") || lower.Contains("state = not running") || lower.Contains("stopped") {
+		return .Stopped
+	}
+	.Unknown
+}
+
+fun ParseBrewState(out: CommandOutput) -> ServiceState {
+	let lower = out.stdout.Trim().ToAsciiLower()
+	if lower.Contains("running: true") || lower.Contains("started") || lower.Contains("status: running") || lower == "running" {
+		return .Running
+	}
+	if lower.Contains("starting") { return .Starting }
+	if lower.Contains("running: false") || lower.Contains("stopped") || lower.Contains("none") || lower.Contains("error") {
+		return .Stopped
+	}
+	if out.exitCode != 0 { return .Stopped }
+	.Unknown
+}
+
+fun ParseWindowsScState(out: CommandOutput) -> ServiceState {
+	let upper = out.stdout.Trim().ToAsciiUpper()
+	if upper.Contains("RUNNING") { return .Running }
+	if upper.Contains("START_PENDING") { return .Starting }
+	if upper.Contains("STOPPED") || upper.Contains("STOP_PENDING") || upper.Contains("PAUSED") {
+		return .Stopped
+	}
+	if out.exitCode != 0 && upper.Len() == 0 { return .Stopped }
+	.Unknown
+}
+
+fun RunCheckedServiceAction(runner: CommandRunner, spec: CommandSpec, label: String) -> Unit ! CmdKitError {
+	let out = try runner.run(spec)
+	if out.exitCode != 0 {
+		let detail = if out.stderr.Trim().Len() > 0 { out.stderr.Trim() } else { out.stdout.Trim() }
+		return .Err(CmdKitError.New(.CommandFailed, label + " failed with exit code " + out.exitCode.ToString() + ": " + detail))
+	}
+	.Ok(.())
+}
+
+/// Queries the current status of service `name` on `backend`.
+pub fun ServiceStatus(runner: CommandRunner, backend: ServiceBackend, name: String) -> ServiceInfo ! CmdKitError {
+	try ValidateServiceName(name)
+	let action = match backend {
+		.Systemd => "is-active"
+		.SystemdUser => "is-active"
+		.Launchd => "list"
+		.Brew => "info"
+		.WindowsSc => "query"
+	}
+	let spec = BuildServiceSpec(backend, action, name)
+	let out = try runner.run(spec)
+	let state = match backend {
+		.Systemd => ParseSystemdState(out)
+		.SystemdUser => ParseSystemdState(out)
+		.Launchd => ParseLaunchdState(out)
+		.Brew => ParseBrewState(out)
+		.WindowsSc => ParseWindowsScState(out)
+	}
+	let detail = if out.stdout.Trim().Len() > 0 { out.stdout.Trim() } else { out.stderr.Trim() }
+	.Ok(ServiceInfo{
+		name: name
+		backend: backend
+		state: state
+		detail: detail
+	})
+}
+
+/// Starts service `name` on `backend`.
+pub fun StartService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Unit ! CmdKitError {
+	try ValidateServiceName(name)
+	let spec = BuildServiceSpec(backend, "start", name)
+	RunCheckedServiceAction(runner, spec, "start " + name)
+}
+
+/// Stops service `name` on `backend`.
+pub fun StopService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Unit ! CmdKitError {
+	try ValidateServiceName(name)
+	let spec = BuildServiceSpec(backend, "stop", name)
+	RunCheckedServiceAction(runner, spec, "stop " + name)
+}
+
+/// Restarts service `name` on `backend`.
+///
+/// For `Launchd` and `WindowsSc`, executes stop followed by start because neither tool exposes
+/// a universal single-verb restart command without extra domain qualifiers.
+pub fun RestartService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Unit ! CmdKitError {
+	try ValidateServiceName(name)
+	match backend {
+		.Launchd => {
+			try RunCheckedServiceAction(runner, BuildServiceSpec(backend, "stop", name), "stop " + name)
+			RunCheckedServiceAction(runner, BuildServiceSpec(backend, "start", name), "start " + name)
+		}
+		.WindowsSc => {
+			try RunCheckedServiceAction(runner, BuildServiceSpec(backend, "stop", name), "stop " + name)
+			RunCheckedServiceAction(runner, BuildServiceSpec(backend, "start", name), "start " + name)
+		}
+		_ => {
+			RunCheckedServiceAction(runner, BuildServiceSpec(backend, "restart", name), "restart " + name)
+		}
+	}
+}

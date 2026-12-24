@@ -1,0 +1,7 @@
+//! Stub filesystem helper for targets without filesystem support (`!HAS_FS`).
+
+@file:When(!BuildTarget.HAS_FS)
+
+fun PlatformReadTextFile(_path: String) -> ?String {
+	.None
+}

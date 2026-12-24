@@ -1,0 +1,62 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src` [Requires: `HAS_FS`]
+Pure-Lin safe local command execution, port probing, listening-table parsing,
+- `pub const VERSION: String` — Current package version.
+- `pub const DEFAULT_MAX_OUTPUT_BYTES: I64` — Default maximum combined stdout/stderr capture size (1 MiB).
+- `pub const MAX_PARSE_INPUT_BYTES: I64` — Maximum input size accepted by Sans-IO listening table parsers (16 MiB).
+- `pub enum CmdKitErrorKind { InvalidInput Forbidden NotFound LimitExceeded Timeout Unsupported CommandFailed Parse Io }` — Classification of errors returned by `cmdkit`.
+- `pub fun CmdKitErrorKind.Eq(self, other: CmdKitErrorKind) -> Bool` — Returns `true` when both error kinds are identical.
+- `pub fun CmdKitErrorKind.ToString(self) -> String` — Returns the canonical lowercase label for this error kind.
+- `pub struct CmdKitError { pub kind: CmdKitErrorKind pub message: String }` — Structured error returned by all fallible `cmdkit` APIs.
+- `pub fun CmdKitError.New(kind: CmdKitErrorKind, message: String) -> CmdKitError` — Creates a new `CmdKitError` with `kind` and `message`.
+- `pub fun CmdKitError.ToString(self) -> String` — Formats this error as `kind: message` (or just `kind` when `message` is empty).
+- `pub struct ExecPolicy { pub allowedPrograms: List[String] pub maxOutputBytes: I64 pub allowedEnvKeys: List[String] pub requireAllowlist: Bool }` — Security and resource policy enforced by `NativeRunner`.
+- `pub struct CommandSpec { pub program: String pub args: List[String] pub cwd: String pub env: Map[String,String] }` — Specification for launching a child process directly via `argv` (never through a shell).
+- `pub struct CommandOutput { pub exitCode: I64 pub stdout: String pub stderr: String }` — Captured exit code and standard streams from a completed child process.
+- `pub fun CommandOutput.IsSuccess(self) -> Bool` — Returns `true` when the command exited with code `0`.
+- `pub struct CommandRunner { pub run: Func(CommandSpec)->Result[CommandOutput,CmdKitError] }` — Closure-based runner abstraction for deterministic CI testing and policy auditing.
+- `pub fun ValidateCommandSpec(spec: CommandSpec, policy: ExecPolicy) -> Result[Unit,CmdKitError]` — Validates a `CommandSpec` against `ExecPolicy` before launching any process.
+- `pub fun CheckOutputLimit(out: CommandOutput, maxOutputBytes: I64) -> Result[Unit,CmdKitError]` — Checks combined stdout/stderr byte counts against `maxOutputBytes` without overflow.
+- `pub fun NativeRunner(policy: ExecPolicy) -> CommandRunner` — Builds a native `CommandRunner` backed by `std.process.Command` enforcing `policy`.
+- `pub fun MockRunner(handler: Func(CommandSpec)->Result[CommandOutput,CmdKitError]) -> CommandRunner` — Wraps a caller-provided closure as a `CommandRunner` for deterministic offline testing.
+- `pub fun FindFreePort(host: String) -> Result[I64,CmdKitError]` — Allocates an ephemeral TCP port by binding `host:0`, reading the assigned port, and closing.
+- `pub fun IsPortOpen(host: String, port: I64, timeoutMs: I64) -> Bool` — Returns `true` if a TCP connection to `host:port` succeeds within `timeoutMs`.
+- `pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> Result[Unit,CmdKitError]` — Polls `host:port` until it accepts TCP connections or `timeoutMs` elapses.
+- `pub fun ListListeningPorts(runner: CommandRunner) -> Result[List[PortBinding],CmdKitError]` — Lists listening TCP sockets on the current host.
+- `pub fun FindPortOwner(runner: CommandRunner, port: I64) -> Result[Option[PortBinding],CmdKitError]` — Finds the listening socket bound to `port`, preferring an entry with `pid > 0`.
+- `pub struct PortBinding { pub proto: String pub addr: String pub port: I64 pub pid: I64 pub processName: String }` — A single listening network socket discovered on the host.
+- `pub fun PortBinding.Eq(self, other: PortBinding) -> Bool` — Returns `true` when all fields match identically.
+- `pub fun ParseLinuxProcNetTcp(text: String) -> Result[List[PortBinding],CmdKitError]` — Parses Linux `/proc/net/tcp` or `/proc/net/tcp6` contents into listening `PortBinding` entries.
+- `pub fun ParseSsListeners(text: String) -> Result[List[PortBinding],CmdKitError]` — Parses Linux `ss -ltnp` (or `ss -Hltnp`) output into listening `PortBinding` entries.
+- `pub fun ParseLsofListeners(text: String) -> Result[List[PortBinding],CmdKitError]` — Parses macOS `lsof -nP -iTCP -sTCP:LISTEN` output into listening `PortBinding` entries.
+- `pub fun ParseWindowsNetstat(text: String) -> Result[List[PortBinding],CmdKitError]` — Parses Windows `netstat -ano` output into listening `PortBinding` entries.
+- `pub fun KillPid(runner: CommandRunner, pid: I64, force: Bool) -> Result[Unit,CmdKitError]` — Sends a termination signal to `pid` using the host OS command (`kill` / `taskkill`).
+- `pub fun ReleasePort(runner: CommandRunner, port: I64, force: Bool) -> Result[Bool,CmdKitError]` — Finds the process listening on `port` and terminates it if present and safe (`pid > 1`).
+- `pub enum ServiceBackend { Systemd SystemdUser Launchd Brew WindowsSc }` — Supported OS service management backends.
+- `pub fun ServiceBackend.Eq(self, other: ServiceBackend) -> Bool` — Returns `true` when both backends match.
+- `pub fun ServiceBackend.ToString(self) -> String` — Returns the canonical lowercase backend identifier.
+- `pub enum ServiceState { Running Stopped Starting Unknown }` — Normalized lifecycle state of a managed service.
+- `pub fun ServiceState.Eq(self, other: ServiceState) -> Bool` — Returns `true` when both states match.
+- `pub fun ServiceState.ToString(self) -> String` — Returns the canonical lowercase state identifier.
+- `pub struct ServiceInfo { pub name: String pub backend: ServiceBackend pub state: ServiceState pub detail: String }` — Status snapshot returned by `ServiceStatus`.
+- `pub fun ValidateServiceName(name: String) -> Result[Unit,CmdKitError]` — Strictly validates a service name against `^[a-zA-Z0-9._@-]{1,128}$`.
+- `pub fun DetectDefaultBackend() -> Result[ServiceBackend,CmdKitError]` — Detects the default `ServiceBackend` for the host OS.
+- `pub fun ServiceStatus(runner: CommandRunner, backend: ServiceBackend, name: String) -> Result[ServiceInfo,CmdKitError]` — Queries the current status of service `name` on `backend`.
+- `pub fun StartService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Result[Unit,CmdKitError]` — Starts service `name` on `backend`.
+- `pub fun StopService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Result[Unit,CmdKitError]` — Stops service `name` on `backend`.
+- `pub fun RestartService(runner: CommandRunner, backend: ServiceBackend, name: String) -> Result[Unit,CmdKitError]` — Restarts service `name` on `backend`.
+

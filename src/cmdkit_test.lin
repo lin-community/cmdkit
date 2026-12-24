@@ -1,0 +1,687 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.net
+import std.strings
+import std.testing
+
+fun ArgsEqual(actual: List[String], expected: List[String]) -> Bool {
+	if actual.Len() != expected.Len() { return false }
+	var i: I64 = 0
+	for i < actual.Len() {
+		if actual[i] != expected[i] { return false }
+		i += 1
+	}
+	true
+}
+
+// Keep concurrent --race test first per engineering standard C19.
+@Test
+fun TestConcurrentParsersAndServiceValidationRace(t: ^testing.Test) {
+	let procSample = "  sl  local_address rem_address   st\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1\n"
+	let ssSample = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:((\"api\",pid=4242,fd=6))\n"
+	let lsofSample = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnode 777 user 22u IPv6 0x1 0t0 TCP [::1]:3000 (LISTEN)\n"
+	let netstatSample = "  TCP    0.0.0.0:443    0.0.0.0:0    LISTENING    1200\n"
+
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 4 {
+		tasks.Push(spawn {
+			var ok = true
+			var i: I64 = 0
+			for i < 200 {
+				match ParseLinuxProcNetTcp(procSample) {
+					.Ok(list) => {
+						if list.Len() != 1 || list[0].port != 8080 {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match ParseSsListeners(ssSample) {
+					.Ok(list) => {
+						if list.Len() != 1 || list[0].pid != 4242 {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match ParseLsofListeners(lsofSample) {
+					.Ok(list) => {
+						if list.Len() != 1 || list[0].port != 3000 {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match ParseWindowsNetstat(netstatSample) {
+					.Ok(list) => {
+						if list.Len() != 1 || list[0].pid != 1200 {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match ValidateServiceName("nginx@1.24.service") {
+					.Ok(_) => {}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match ValidateServiceName("bad;id") {
+					.Ok(_) => {
+						ok = false
+					}
+					.Err(e) => {
+						if e.kind != .InvalidInput {
+							ok = false
+						}
+					}
+				}
+				i += 1
+			}
+			ok
+		})
+		w += 1
+	}
+	var passed: I64 = 0
+	for tk in tasks {
+		if tk.Join() {
+			passed += 1
+		}
+	}
+	t.Equal(passed, 4)
+}
+
+// #1: ExecPolicy with requireAllowlist=true fails closed with .Forbidden.
+@Test
+fun TestExecAllowlistFailClosed(t: ^testing.Test) {
+	let emptyPolicy = ExecPolicy{ requireAllowlist: true }
+	let r1 = NativeRunner(emptyPolicy)
+	match r1.run(CommandSpec{ program: "echo"; args: ["hi"] }) {
+		.Ok(_) => t.Error("expected Forbidden when allowlist is empty and required")
+		.Err(e) => t.Assert(e.kind == .Forbidden, "expected Forbidden, got " + e.ToString())
+	}
+
+	let restricted = ExecPolicy{
+		allowedPrograms: ["allowed-only-cmd"]
+		allowedEnvKeys: ["SAFE_KEY"]
+		requireAllowlist: true
+	}
+	let r2 = NativeRunner(restricted)
+	match r2.run(CommandSpec{ program: "other-cmd" }) {
+		.Ok(_) => t.Error("expected Forbidden for unlisted program")
+		.Err(e) => t.Assert(e.kind == .Forbidden)
+	}
+
+	let badEnv: Map[String, String] = [:]
+	badEnv.Set("BLOCKED_KEY", "1")
+	match ValidateCommandSpec(CommandSpec{ program: "allowed-only-cmd"; env: badEnv }, restricted) {
+		.Ok(_) => t.Error("expected Forbidden for unlisted env key")
+		.Err(e) => t.Assert(e.kind == .Forbidden)
+	}
+}
+
+// #2: NUL bytes return .InvalidInput; shell metacharacters are passed verbatim via argv.
+@Test
+fun TestExecNulRejectionAndNoShellInterpolation(t: ^testing.Test) {
+	let policy = ExecPolicy{}
+	let runner = NativeRunner(policy)
+
+	match runner.run(CommandSpec{ program: "echo\0bad" }) {
+		.Ok(_) => t.Error("expected InvalidInput for NUL in program")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	match runner.run(CommandSpec{ program: "echo"; args: ["ok\0bad"] }) {
+		.Ok(_) => t.Error("expected InvalidInput for NUL in arg")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	match runner.run(CommandSpec{ program: "echo"; cwd: "tmp\0dir" }) {
+		.Ok(_) => t.Error("expected InvalidInput for NUL in cwd")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	let nulEnv: Map[String, String] = [:]
+	nulEnv.Set("GOOD", "a\0b")
+	match runner.run(CommandSpec{ program: "echo"; env: nulEnv }) {
+		.Ok(_) => t.Error("expected InvalidInput for NUL in env value")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+
+	if BuildTarget.IS_UNIX && PlatformHasProcess() {
+		let literal = "hello; rm -rf / && $(id)"
+		let out = match runner.run(CommandSpec{ program: "/bin/echo"; args: [literal] }) {
+			.Ok(o) => o
+			.Err(e) => {
+				t.Fail("echo failed: " + e.ToString())
+				return
+			}
+		}
+		t.Assert(out.IsSuccess())
+		t.Equal(out.stdout.Trim(), literal)
+	}
+}
+
+// #3: Output exceeding maxOutputBytes returns .LimitExceeded.
+@Test
+fun TestExecOutputLimitExceeded(t: ^testing.Test) {
+	let small = CommandOutput{ exitCode: 0; stdout: "12345"; stderr: "67890" }
+	match CheckOutputLimit(small, 10) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact limit should pass: " + e.ToString())
+	}
+	match CheckOutputLimit(small, 9) {
+		.Ok(_) => t.Error("expected LimitExceeded when stdout+stderr exceeds limit")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+
+	if BuildTarget.IS_UNIX && PlatformHasProcess() {
+		let runner = NativeRunner(ExecPolicy{ maxOutputBytes: 8 })
+		match runner.run(CommandSpec{ program: "/bin/echo"; args: ["0123456789abcdef"] }) {
+			.Ok(_) => t.Error("expected LimitExceeded from NativeRunner")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+	}
+}
+
+// #4: FindFreePort + IsPortOpen + WaitPortReady using a real loopback TcpListener.
+@When(BuildTarget.HAS_NET)
+@Test
+fun TestLoopbackPortProbeAndWaitReady(t: ^testing.Test) {
+	let freePort = match FindFreePort("127.0.0.1") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("FindFreePort failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(freePort >= 1 && freePort <= 65535, "freePort out of range")
+	t.Assert(!IsPortOpen("127.0.0.1", freePort, 100), "closed freePort reported open")
+
+	match WaitPortReady("127.0.0.1", freePort, 120, 30) {
+		.Ok(_) => t.Error("expected Timeout on closed port")
+		.Err(e) => t.Assert(e.kind == .Timeout, "expected Timeout, got " + e.ToString())
+	}
+
+	let bindAddr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)
+	var listener = match net.TcpListener.Listen(bindAddr) {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail("TcpListener.Listen failed: " + e.ToString())
+			return
+		}
+	}
+	defer listener.Close()
+	let listenPort = listener.Port() as I64
+	t.Assert(listenPort >= 1 && listenPort <= 65535, "listenPort out of range")
+	t.Assert(IsPortOpen("127.0.0.1", listenPort, 500), "live loopback listener reported closed")
+	match WaitPortReady("127.0.0.1", listenPort, 500, 30) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("WaitPortReady failed on live listener: " + e.ToString())
+	}
+}
+
+// #5: ParseLinuxProcNetTcp (IPv4/IPv6 + LISTEN vs ESTABLISHED + CRLF).
+@Test
+fun TestParseLinuxProcNetTcp(t: ^testing.Test) {
+	let sample = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\r\n" + "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1\r\n" + "   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 101 1\r\n" + "   2: 0100007F:9A12 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 102 1\r\n" + "   3: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 103 1\r\n" + "   4: 0000000000000000FFFF00000100007F:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 104 1\r\n"
+
+	let rows = match ParseLinuxProcNetTcp(sample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseLinuxProcNetTcp failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rows.Len(), 4)
+	t.Equal(rows[0].proto, "tcp")
+	t.Equal(rows[0].addr, "127.0.0.1")
+	t.Equal(rows[0].port, 8080)
+	t.Equal(rows[0].pid, 0)
+	t.Equal(rows[1].addr, "0.0.0.0")
+	t.Equal(rows[1].port, 80)
+	t.Equal(rows[2].proto, "tcp6")
+	t.Equal(rows[2].addr, "::1")
+	t.Equal(rows[2].port, 3000)
+	t.Equal(rows[3].proto, "tcp6")
+	t.Equal(rows[3].addr, "::ffff:127.0.0.1")
+	t.Equal(rows[3].port, 443)
+
+	match ParseLinuxProcNetTcp("0: 0100007F:ZZZZ 00000000:0000 0A\n") {
+		.Ok(_) => t.Error("expected Parse error for invalid hex port")
+		.Err(e) => t.Assert(e.kind == .Parse)
+	}
+}
+
+// #6: ParseSsListeners (with pid/process and without pid).
+@Test
+fun TestParseSsListeners(t: ^testing.Test) {
+	let sample = "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess\n" + "LISTEN 0      128          0.0.0.0:8080       0.0.0.0:*    users:((\"nginx\",pid=1234,fd=6))\n" + "LISTEN 0      511             [::]:443           [::]:*    users:((\"caddy\",pid=5678,fd=7))\n" + "LISTEN 0      128        127.0.0.1:5432       0.0.0.0:*\n" + "ESTAB  0      0          127.0.0.1:8080     127.0.0.1:51234\n"
+
+	let rows = match ParseSsListeners(sample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseSsListeners failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rows.Len(), 3)
+	t.Equal(rows[0].addr, "0.0.0.0")
+	t.Equal(rows[0].port, 8080)
+	t.Equal(rows[0].pid, 1234)
+	t.Equal(rows[0].processName, "nginx")
+	t.Equal(rows[1].proto, "tcp6")
+	t.Equal(rows[1].addr, "::")
+	t.Equal(rows[1].port, 443)
+	t.Equal(rows[1].pid, 5678)
+	t.Equal(rows[1].processName, "caddy")
+	t.Equal(rows[2].addr, "127.0.0.1")
+	t.Equal(rows[2].port, 5432)
+	t.Equal(rows[2].pid, 0)
+	t.Equal(rows[2].processName, "")
+}
+
+// #7: ParseLsofListeners (*:8080, 127.0.0.1:5432, [::1]:3000).
+@Test
+fun TestParseLsofListeners(t: ^testing.Test) {
+	let sample = "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n" + "node    12345 user   22u  IPv6 0x1234567890abcdef      0t0  TCP *:8080 (LISTEN)\n" + "postgres 5678 user    7u  IPv4 0xabcdef1234567890      0t0  TCP 127.0.0.1:5432 (LISTEN)\n" + "ruby     9999 user    9u  IPv6 0x1111111111111111      0t0  TCP [::1]:3000 (LISTEN)\n" + "curl     2222 user    5u  IPv4 0x2222222222222222      0t0  TCP 127.0.0.1:50000->127.0.0.1:8080 (ESTABLISHED)\n"
+
+	let rows = match ParseLsofListeners(sample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseLsofListeners failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rows.Len(), 3)
+	t.Equal(rows[0].proto, "tcp6")
+	t.Equal(rows[0].addr, "*")
+	t.Equal(rows[0].port, 8080)
+	t.Equal(rows[0].pid, 12345)
+	t.Equal(rows[0].processName, "node")
+	t.Equal(rows[1].proto, "tcp")
+	t.Equal(rows[1].addr, "127.0.0.1")
+	t.Equal(rows[1].port, 5432)
+	t.Equal(rows[1].pid, 5678)
+	t.Equal(rows[1].processName, "postgres")
+	t.Equal(rows[2].proto, "tcp6")
+	t.Equal(rows[2].addr, "::1")
+	t.Equal(rows[2].port, 3000)
+	t.Equal(rows[2].pid, 9999)
+	t.Equal(rows[2].processName, "ruby")
+}
+
+// #8: ParseWindowsNetstat (LISTENING vs TIME_WAIT + [::]:443 + CRLF).
+@Test
+fun TestParseWindowsNetstat(t: ^testing.Test) {
+	let sample = "\r\nActive Connections\r\n\r\n" + "  Proto  Local Address          Foreign Address        State           PID\r\n" + "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1024\r\n" + "  TCP    127.0.0.1:8080         127.0.0.1:50000        TIME_WAIT       0\r\n" + "  TCP    [::]:443               [::]:0                 LISTENING       4567\r\n" + "  UDP    0.0.0.0:5353           *:*                                    2000\r\n"
+
+	let rows = match ParseWindowsNetstat(sample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseWindowsNetstat failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rows.Len(), 2)
+	t.Equal(rows[0].proto, "tcp")
+	t.Equal(rows[0].addr, "0.0.0.0")
+	t.Equal(rows[0].port, 135)
+	t.Equal(rows[0].pid, 1024)
+	t.Equal(rows[1].proto, "tcp6")
+	t.Equal(rows[1].addr, "::")
+	t.Equal(rows[1].port, 443)
+	t.Equal(rows[1].pid, 4567)
+}
+
+// #9: ValidateServiceName adversarial inputs.
+@Test
+fun TestValidateServiceNameAdversarial(t: ^testing.Test) {
+	let badNames: List[String] = ["nginx;id", "../foo", "a b", "svc\0", "", "a".Repeat(129), "foo|bar", "`whoami`", "dir\\svc", "-rf"]
+	var i: I64 = 0
+	for i < badNames.Len() {
+		match ValidateServiceName(badNames[i]) {
+			.Ok(_) => t.Error("expected InvalidInput for bad service name index " + i.ToString())
+			.Err(e) => t.Assert(e.kind == .InvalidInput)
+		}
+		i += 1
+	}
+
+	let okNames: List[String] = ["nginx", "postgresql@16", "com.example.daemon", "my_svc-01.service", "a".Repeat(128)]
+	i = 0
+	for i < okNames.Len() {
+		match ValidateServiceName(okNames[i]) {
+			.Ok(_) => {}
+			.Err(e) => t.Fail("valid service name rejected: " + okNames[i] + " (" + e.ToString() + ")")
+		}
+		i += 1
+	}
+}
+
+// #10: Start/Stop/Restart/Status across all 5 ServiceBackend variants via MockRunner.
+@Test
+fun TestServiceAllFiveBackendsMocked(t: ^testing.Test) {
+	let recorded: List[String] = []
+	let mode = box ""
+	let runner = MockRunner((spec) => {
+		recorded.Push(spec.program + " " + String.Join(spec.args.AsSlice(), " "))
+		let m = *mode
+		if m == "systemd-running" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "active\n"; stderr: "" })
+		}
+		if m == "systemd-starting" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "activating\n"; stderr: "" })
+		}
+		if m == "systemd-stopped" {
+			return .Ok(CommandOutput{ exitCode: 3; stdout: "inactive\n"; stderr: "" })
+		}
+		if m == "systemd-unknown" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "mystery\n"; stderr: "" })
+		}
+		if m == "launchd-running" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "{\n \"PID\" = 424;\n};\n"; stderr: "" })
+		}
+		if m == "brew-running" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "Running: true\n"; stderr: "" })
+		}
+		if m == "win-starting" {
+			return .Ok(CommandOutput{ exitCode: 0; stdout: "STATE : 2 START_PENDING\n"; stderr: "" })
+		}
+		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+	})
+
+	*mode = "systemd-running"
+	let s1 = match ServiceStatus(runner, .Systemd, "nginx") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s1.state == .Running)
+
+	*mode = "systemd-starting"
+	let s2 = match ServiceStatus(runner, .SystemdUser, "syncthing") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s2.state == .Starting)
+
+	*mode = "systemd-stopped"
+	let s3 = match ServiceStatus(runner, .Systemd, "redis") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s3.state == .Stopped)
+
+	*mode = "systemd-unknown"
+	let s4 = match ServiceStatus(runner, .Systemd, "odd") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s4.state == .Unknown)
+
+	*mode = "launchd-running"
+	let s5 = match ServiceStatus(runner, .Launchd, "com.example.app") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s5.state == .Running)
+
+	*mode = "brew-running"
+	let s6 = match ServiceStatus(runner, .Brew, "postgresql@16") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s6.state == .Running)
+
+	*mode = "win-starting"
+	let s7 = match ServiceStatus(runner, .WindowsSc, "Spooler") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(s7.state == .Starting)
+
+	*mode = "ok"
+	_ = match StartService(runner, .Systemd, "nginx") {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = match StopService(runner, .SystemdUser, "syncthing") {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = match RestartService(runner, .Brew, "redis") {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = match RestartService(runner, .Launchd, "com.example.app") {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = match RestartService(runner, .WindowsSc, "Spooler") {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+
+	t.Equal(recorded[0], "systemctl is-active nginx")
+	t.Equal(recorded[1], "systemctl --user is-active syncthing")
+	t.Equal(recorded[4], "launchctl list com.example.app")
+	t.Equal(recorded[5], "brew services info postgresql@16")
+	t.Equal(recorded[6], "sc query Spooler")
+	t.Equal(recorded[7], "systemctl start nginx")
+	t.Equal(recorded[8], "systemctl --user stop syncthing")
+	t.Equal(recorded[9], "brew services restart redis")
+	t.Equal(recorded[10], "launchctl stop com.example.app")
+	t.Equal(recorded[11], "launchctl start com.example.app")
+	t.Equal(recorded[12], "sc stop Spooler")
+	t.Equal(recorded[13], "sc start Spooler")
+}
+
+// #11: KillPid rejects -1, 0, 1 without invoking runner.
+@Test
+fun TestKillPidRejectsProtectedPids(t: ^testing.Test) {
+	let calls = box 0
+	let runner = MockRunner((_spec) => {
+		*calls += 1
+		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+	})
+	let badPids: List[I64] = [-1, 0, 1]
+	var i: I64 = 0
+	for i < badPids.Len() {
+		match KillPid(runner, badPids[i], true) {
+			.Ok(_) => t.Error("expected Forbidden for pid " + badPids[i].ToString())
+			.Err(e) => t.Assert(e.kind == .Forbidden)
+		}
+		i += 1
+	}
+	t.Equal(*calls, 0)
+
+	let capturedProg = box ""
+	let capturedArgs: List[String] = []
+	let okRunner = MockRunner((spec) => {
+		*capturedProg = spec.program
+		capturedArgs.Clear()
+		var k: I64 = 0
+		for k < spec.args.Len() {
+			capturedArgs.Push(spec.args[k])
+			k += 1
+		}
+		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+	})
+	match KillPidForOs(okRunner, "linux", 4321, false) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Equal(*capturedProg, "kill")
+	t.Assert(ArgsEqual(capturedArgs, ["-TERM", "4321"]))
+
+	match KillPidForOs(okRunner, "windows", 4321, true) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Equal(*capturedProg, "taskkill")
+	t.Assert(ArgsEqual(capturedArgs, ["/PID", "4321", "/F"]))
+}
+
+// #12: ReleasePort occupied vs unoccupied vs pid == 0.
+@Test
+fun TestReleasePortBranches(t: ^testing.Test) {
+	let killedPids: List[String] = []
+	let runner = MockRunner((spec) => {
+		if spec.program == "kill" && spec.args.Len() == 2 {
+			killedPids.Push(spec.args[1])
+			return .Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+		}
+		if spec.program == "lsof" {
+			return .Ok(CommandOutput{
+				exitCode: 0
+				stdout: "node 4321 user 20u IPv4 0x1 0t0 TCP 127.0.0.1:8080 (LISTEN)\n"
+				stderr: ""
+			})
+		}
+		if spec.program == "netstat" {
+			return .Ok(CommandOutput{
+				exitCode: 0
+				stdout: "  TCP    127.0.0.1:8080    0.0.0.0:0    LISTENING    4321\n"
+				stderr: ""
+			})
+		}
+		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+	})
+
+	let owned = PortBinding{
+		proto: "tcp"
+		addr: "127.0.0.1"
+		port: 8080
+		pid: 4321
+		processName: "node"
+	}
+	let released = match ReleasePortFromOwner(runner, "linux", .Some(owned), 8080, true) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(released)
+	t.Equal(killedPids.Len(), 1)
+	t.Equal(killedPids[0], "4321")
+
+	let noneReleased = match ReleasePortFromOwner(runner, "linux", .None, 9999, false) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(!noneReleased)
+
+	let noPid = PortBinding{
+		proto: "tcp"
+		addr: "127.0.0.1"
+		port: 8080
+		pid: 0
+		processName: ""
+	}
+	match ReleasePortFromOwner(runner, "linux", .Some(noPid), 8080, false) {
+		.Ok(_) => t.Error("expected Forbidden when pid == 0")
+		.Err(e) => t.Assert(e.kind == .Forbidden)
+	}
+	t.Equal(killedPids.Len(), 1)
+}
+
+// #13: Port bounds validation (0, 65536, -5).
+@Test
+fun TestPortBoundsValidation(t: ^testing.Test) {
+	let runner = MockRunner((_spec) => { .Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" }) })
+	let badPorts: List[I64] = [0, 65536, -5]
+	var i: I64 = 0
+	for i < badPorts.Len() {
+		let p = badPorts[i]
+		t.Assert(!IsPortOpen("127.0.0.1", p, 50))
+		match WaitPortReady("127.0.0.1", p, 50, 10) {
+			.Ok(_) => t.Error("WaitPortReady should reject port " + p.ToString())
+			.Err(e) => t.Assert(e.kind == .InvalidInput)
+		}
+		match FindPortOwner(runner, p) {
+			.Ok(_) => t.Error("FindPortOwner should reject port " + p.ToString())
+			.Err(e) => t.Assert(e.kind == .InvalidInput)
+		}
+		match ReleasePort(runner, p, false) {
+			.Ok(_) => t.Error("ReleasePort should reject port " + p.ToString())
+			.Err(e) => t.Assert(e.kind == .InvalidInput)
+		}
+		i += 1
+	}
+}
+
+// #14: Platform guard behavior — Sans-IO parsers always work; native ops return .Unsupported on non-OS targets.
+@Test
+fun TestTargetGuardsAndDefaultBackend(t: ^testing.Test) {
+	let parsed = match ParseLinuxProcNetTcp("0: 0100007F:0050 00000000:0000 0A\n") {
+		.Ok(list) => list
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(parsed.Len(), 1)
+	t.Equal(parsed[0].port, 80)
+
+	match DetectDefaultBackend() {
+		.Ok(b) => {
+			if BuildTarget.OS == .Linux {
+				t.Assert(b == .Systemd)
+			}
+			if BuildTarget.OS == .MacOS {
+				t.Assert(b == .Brew)
+			}
+			if BuildTarget.OS == .Windows {
+				t.Assert(b == .WindowsSc)
+			}
+		}
+		.Err(e) => {
+			t.Assert(e.kind == .Unsupported)
+		}
+	}
+}
