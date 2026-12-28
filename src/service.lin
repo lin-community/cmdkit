@@ -79,7 +79,8 @@ pub fun ValidateServiceName(name: String) -> Unit ! CmdKitError {
 	var i: I64 = 0
 	for i < n {
 		let b = name.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'_' || b == b'@' || b == b'-'
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'.' || b == b'_' || b == b'@' || b == b'-'
 		if !ok {
 			return .Err(CmdKitError.New(.InvalidInput, "invalid character in service name"))
 		}
@@ -94,9 +95,15 @@ pub fun ValidateServiceName(name: String) -> Unit ! CmdKitError {
 /// on non-OS targets (`wasm32`, `js`, `bare`).
 pub fun DetectDefaultBackend() -> ServiceBackend ! CmdKitError {
 	let osName = PlatformHostOs()
-	if osName == "linux" { return .Ok(.Systemd) }
-	if osName == "macos" { return .Ok(.Brew) }
-	if osName == "windows" { return .Ok(.WindowsSc) }
+	if osName == "linux" {
+		return .Ok(.Systemd)
+	}
+	if osName == "macos" {
+		return .Ok(.Brew)
+	}
+	if osName == "windows" {
+		return .Ok(.WindowsSc)
+	}
 	.Err(CmdKitError.New(.Unsupported, "no default service backend for host OS: " + osName))
 }
 
@@ -112,24 +119,34 @@ fun BuildServiceSpec(backend: ServiceBackend, action: String, name: String) -> C
 
 fun ParseSystemdState(out: CommandOutput) -> ServiceState {
 	let s = out.stdout.Trim().ToAsciiLower()
-	if s == "active" { return .Running }
-	if s == "activating" || s == "reloading" { return .Starting }
+	if s == "active" {
+		return .Running
+	}
+	if s == "activating" || s == "reloading" {
+		return .Starting
+	}
 	if s == "inactive" || s == "failed" || s == "deactivating" || s == "dead" {
 		return .Stopped
 	}
-	if out.exitCode != 0 && s.Len() == 0 { return .Stopped }
+	if out.exitCode != 0 && s.Len() == 0 {
+		return .Stopped
+	}
 	.Unknown
 }
 
 fun ParseLaunchdState(out: CommandOutput) -> ServiceState {
-	if out.exitCode != 0 { return .Stopped }
+	if out.exitCode != 0 {
+		return .Stopped
+	}
 	let raw = out.stdout.Trim()
 	let lower = raw.ToAsciiLower()
-	if lower.Contains("\"pid\" = ") || lower.Contains("state = running") || lower == "running" {
+	if lower.Contains(#""pid" = "#) || lower.Contains("state = running") || lower == "running" {
 		return .Running
 	}
-	if lower.Contains("starting") { return .Starting }
-	if lower.Contains("\"lastexitstatus\"") || lower.Contains("state = not running") || lower.Contains("stopped") {
+	if lower.Contains("starting") {
+		return .Starting
+	}
+	if lower.Contains(#""lastexitstatus""#) || lower.Contains("state = not running") || lower.Contains("stopped") {
 		return .Stopped
 	}
 	.Unknown
@@ -137,32 +154,48 @@ fun ParseLaunchdState(out: CommandOutput) -> ServiceState {
 
 fun ParseBrewState(out: CommandOutput) -> ServiceState {
 	let lower = out.stdout.Trim().ToAsciiLower()
-	if lower.Contains("running: true") || lower.Contains("started") || lower.Contains("status: running") || lower == "running" {
+	if lower.Contains("running: true") || lower.Contains("started") ||
+			lower.Contains("status: running") || lower == "running" {
 		return .Running
 	}
-	if lower.Contains("starting") { return .Starting }
-	if lower.Contains("running: false") || lower.Contains("stopped") || lower.Contains("none") || lower.Contains("error") {
+	if lower.Contains("starting") {
+		return .Starting
+	}
+	if lower.Contains("running: false") || lower.Contains("stopped") ||
+			lower.Contains("none") || lower.Contains("error") {
 		return .Stopped
 	}
-	if out.exitCode != 0 { return .Stopped }
+	if out.exitCode != 0 {
+		return .Stopped
+	}
 	.Unknown
 }
 
 fun ParseWindowsScState(out: CommandOutput) -> ServiceState {
 	let upper = out.stdout.Trim().ToAsciiUpper()
-	if upper.Contains("RUNNING") { return .Running }
-	if upper.Contains("START_PENDING") { return .Starting }
+	if upper.Contains("RUNNING") {
+		return .Running
+	}
+	if upper.Contains("START_PENDING") {
+		return .Starting
+	}
 	if upper.Contains("STOPPED") || upper.Contains("STOP_PENDING") || upper.Contains("PAUSED") {
 		return .Stopped
 	}
-	if out.exitCode != 0 && upper.Len() == 0 { return .Stopped }
+	if out.exitCode != 0 && upper.Len() == 0 {
+		return .Stopped
+	}
 	.Unknown
 }
 
 fun RunCheckedServiceAction(runner: CommandRunner, spec: CommandSpec, label: String) -> Unit ! CmdKitError {
 	let out = try runner.run(spec)
 	if out.exitCode != 0 {
-		let detail = if out.stderr.Trim().Len() > 0 { out.stderr.Trim() } else { out.stdout.Trim() }
+		let detail = if out.stderr.Trim().Len() > 0 {
+			out.stderr.Trim()
+		} else {
+			out.stdout.Trim()
+		}
 		return .Err(CmdKitError.New(.CommandFailed, label + " failed with exit code " + out.exitCode.ToString() + ": " + detail))
 	}
 	.Ok(.())
@@ -187,7 +220,11 @@ pub fun ServiceStatus(runner: CommandRunner, backend: ServiceBackend, name: Stri
 		.Brew => ParseBrewState(out)
 		.WindowsSc => ParseWindowsScState(out)
 	}
-	let detail = if out.stdout.Trim().Len() > 0 { out.stdout.Trim() } else { out.stderr.Trim() }
+	let detail = if out.stdout.Trim().Len() > 0 {
+		out.stdout.Trim()
+	} else {
+		out.stderr.Trim()
+	}
 	.Ok(ServiceInfo{
 		name: name
 		backend: backend

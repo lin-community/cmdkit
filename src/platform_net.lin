@@ -54,7 +54,7 @@ fun PlatformTcpProbe(host: String, port: I64, timeoutMs: I64) -> Bool {
 		.Err(_) => return false
 	}
 	let effMs = if timeoutMs <= 0 { 100 } else { timeoutMs }
-	let opts = net.ConnectOptions{ timeout: time.Duration.FromMillis(effMs); noDelay: true }
+	let opts = net.ConnectConfig{ timeout: time.Duration.FromMillis(effMs); noDelay: true }
 	match net.TcpStream.ConnectWith(net.SocketAddr.New(ip, port as U16), opts) {
 		.Ok(stream) => {
 			var s = stream

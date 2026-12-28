@@ -10,7 +10,8 @@ fun KillPidForOs(runner: CommandRunner, osName: String, pid: I64, force: Bool) -
 			args.Push("/F")
 		}
 		CommandSpec{ program: "taskkill"; args: args }
-	} else if osName == "linux" || osName == "macos" || osName == "freebsd" || osName == "android" || osName == "openbsd" || osName == "netbsd" {
+	} else if osName == "linux" || osName == "macos" || osName == "freebsd" || osName == "android" ||
+			osName == "openbsd" || osName == "netbsd" {
 		let sig = if force { "-KILL" } else { "-TERM" }
 		CommandSpec{ program: "kill"; args: [sig, pid.ToString()] }
 	} else {
@@ -18,7 +19,11 @@ fun KillPidForOs(runner: CommandRunner, osName: String, pid: I64, force: Bool) -
 	}
 	let out = try runner.run(spec)
 	if out.exitCode != 0 {
-		let detail = if out.stderr.Trim().Len() > 0 { out.stderr.Trim() } else { out.stdout.Trim() }
+		let detail = if out.stderr.Trim().Len() > 0 {
+			out.stderr.Trim()
+		} else {
+			out.stdout.Trim()
+		}
 		return .Err(CmdKitError.New(.CommandFailed, "failed to kill pid " + pid.ToString() + ": " + detail))
 	}
 	.Ok(.())
@@ -32,13 +37,23 @@ pub fun KillPid(runner: CommandRunner, pid: I64, force: Bool) -> Unit ! CmdKitEr
 	KillPidForOs(runner, PlatformHostOs(), pid, force)
 }
 
-fun ReleasePortFromOwner(runner: CommandRunner, osName: String, ownerOpt: ?PortBinding, port: I64, force: Bool) -> Bool ! CmdKitError {
+fun ReleasePortFromOwner(
+	runner: CommandRunner,
+	osName: String,
+	ownerOpt: ?PortBinding,
+	port: I64,
+	force: Bool,
+) -> Bool ! CmdKitError {
 	let owner = match ownerOpt {
 		.Some(o) => o
 		.None => return .Ok(false)
 	}
 	if owner.pid <= 1 {
-		return .Err(CmdKitError.New(.Forbidden, "cannot release port " + port.ToString() + ": owner pid is unavailable or protected (" + owner.pid.ToString() + ")"))
+		return .Err(CmdKitError.New(
+			.Forbidden,
+			"cannot release port " + port.ToString() +
+				": owner pid is unavailable or protected (" + owner.pid.ToString() + ")",
+		))
 	}
 	try KillPidForOs(runner, osName, owner.pid, force)
 	.Ok(true)

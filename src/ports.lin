@@ -10,9 +10,15 @@ pub fun FindFreePort(host: String) -> I64 ! CmdKitError {
 ///
 /// Returns `false` for invalid hosts, out-of-range ports (`1..=65535`), or targets without networking.
 pub fun IsPortOpen(host: String, port: I64, timeoutMs: I64) -> Bool {
-	if host.Len() == 0 || ContainsNulByte(host) { return false }
-	if port < 1 || port > 65535 { return false }
-	if !PlatformHasNet() { return false }
+	if host.Len() == 0 || ContainsNulByte(host) {
+		return false
+	}
+	if port < 1 || port > 65535 {
+		return false
+	}
+	if !PlatformHasNet() {
+		return false
+	}
 	PlatformTcpProbe(host, port, timeoutMs)
 }
 
@@ -37,7 +43,11 @@ pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> U
 	let deadlineNs = startNs + timeoutMs * 1_000_000
 	for true {
 		let nowNs = PlatformNowNanos()
-		let remMs = if timeoutMs == 0 { 50 } else { (deadlineNs - nowNs) / 1_000_000 }
+		let remMs = if timeoutMs == 0 {
+			50
+		} else {
+			(deadlineNs - nowNs) / 1_000_000
+		}
 		let probeMs = if remMs > 200 {
 			200
 		} else if remMs < 50 && timeoutMs >= 50 {
@@ -47,7 +57,9 @@ pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> U
 		} else {
 			remMs
 		}
-		if PlatformTcpProbe(host, port, probeMs) { return .Ok(.()) }
+		if PlatformTcpProbe(host, port, probeMs) {
+			return .Ok(.())
+		}
 		let afterNs = PlatformNowNanos()
 		if afterNs >= deadlineNs {
 			return .Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
@@ -89,24 +101,35 @@ pub fun ListListeningPorts(runner: CommandRunner) -> List[PortBinding] ! CmdKitE
 				i += 1
 			}
 		}
-		if readAny { return .Ok(combined) }
+		if readAny {
+			return .Ok(combined)
+		}
 		let out = try runner.run(CommandSpec{ program: "ss"; args: ["-ltnp"] })
 		if out.exitCode != 0 {
-			return .Err(CmdKitError.New(.CommandFailed, "ss failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+			return .Err(CmdKitError.New(
+				.CommandFailed,
+				"ss failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim(),
+			))
 		}
 		return ParseSsListeners(out.stdout)
 	}
 	if osName == "macos" {
 		let out = try runner.run(CommandSpec{ program: "lsof"; args: ["-nP", "-iTCP", "-sTCP:LISTEN"] })
 		if out.exitCode != 0 {
-			return .Err(CmdKitError.New(.CommandFailed, "lsof failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+			return .Err(CmdKitError.New(
+				.CommandFailed,
+				"lsof failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim(),
+			))
 		}
 		return ParseLsofListeners(out.stdout)
 	}
 	if osName == "windows" {
 		let out = try runner.run(CommandSpec{ program: "netstat"; args: ["-ano"] })
 		if out.exitCode != 0 {
-			return .Err(CmdKitError.New(.CommandFailed, "netstat failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim()))
+			return .Err(CmdKitError.New(
+				.CommandFailed,
+				"netstat failed with exit code " + out.exitCode.ToString() + ": " + out.stderr.Trim(),
+			))
 		}
 		return ParseWindowsNetstat(out.stdout)
 	}
@@ -119,7 +142,9 @@ fun FindPortOwnerFromBindings(bindings: List[PortBinding], port: I64) -> ?PortBi
 	for i < bindings.Len() {
 		let b = bindings[i]
 		if b.port == port {
-			if b.pid > 0 { return .Some(b) }
+			if b.pid > 0 {
+				return .Some(b)
+			}
 			if fallback.IsNone() {
 				fallback = .Some(b)
 			}

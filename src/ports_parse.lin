@@ -17,7 +17,8 @@ pub struct PortBinding {
 def PortBinding: Eq {
 	/// Returns `true` when all fields match identically.
 	pub fun Eq(self, other: PortBinding) -> Bool {
-		self.proto == other.proto && self.addr == other.addr && self.port == other.port && self.pid == other.pid && self.processName == other.processName
+		self.proto == other.proto && self.addr == other.addr && self.port == other.port &&
+			self.pid == other.pid && self.processName == other.processName
 	}
 }
 
@@ -66,7 +67,9 @@ fun SplitWhitespace(line: String) -> List[String] {
 		for i < n && line.ByteAt(i).IsAsciiSpace() {
 			i += 1
 		}
-		if i >= n { break }
+		if i >= n {
+			break
+		}
 		let start = i
 		for i < n && !line.ByteAt(i).IsAsciiSpace() {
 			i += 1
@@ -77,29 +80,43 @@ fun SplitWhitespace(line: String) -> List[String] {
 }
 
 fun HexVal(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
-	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64
+	}
+	if b >= b'a' && b <= b'f' {
+		return 10 + (b - b'a') as I64
+	}
+	if b >= b'A' && b <= b'F' {
+		return 10 + (b - b'A') as I64
+	}
 	-1
 }
 
 fun ParseHexByte(s: String, off: I64) -> ?I64 {
-	if off + 2 > s.Len() { return .None }
+	if off + 2 > s.Len() {
+		return .None
+	}
 	let hi = HexVal(s.ByteAt(off))
 	let lo = HexVal(s.ByteAt(off + 1))
-	if hi < 0 || lo < 0 { return .None }
-	.Some(hi << 4 | lo)
+	if hi < 0 || lo < 0 {
+		return .None
+	}
+	.Some((hi << 4) | lo)
 }
 
 fun ParseHexI64(s: String) -> ?I64 {
 	let n = s.Len()
-	if n == 0 || n > 12 { return .None }
+	if n == 0 || n > 12 {
+		return .None
+	}
 	var acc: I64 = 0
 	var i: I64 = 0
 	for i < n {
 		let d = HexVal(s.ByteAt(i))
-		if d < 0 { return .None }
-		acc = acc << 4 | d
+		if d < 0 {
+			return .None
+		}
+		acc = (acc << 4) | d
 		i += 1
 	}
 	.Some(acc)
@@ -107,9 +124,13 @@ fun ParseHexI64(s: String) -> ?I64 {
 
 fun ParseNonNegDec(s: String) -> ?I64 {
 	let n = s.Len()
-	if n == 0 { return .None }
+	if n == 0 {
+		return .None
+	}
 	let first = s.ByteAt(0)
-	if first < b'0' || first > b'9' { return .None }
+	if first < b'0' || first > b'9' {
+		return .None
+	}
 	match I64.Parse(s) {
 		.Some(v) => if v >= 0 { .Some(v) } else { .None }
 		.None => .None
@@ -117,13 +138,15 @@ fun ParseNonNegDec(s: String) -> ?I64 {
 }
 
 fun FormatHexGroup(v: I64) -> String {
-	if v == 0 { return "0" }
+	if v == 0 {
+		return "0"
+	}
 	let digits = "0123456789abcdef"
 	let buf: List[U8] = []
 	var started = false
 	var shift = 12
 	for shift >= 0 {
-		let nib = v >> shift & 15
+		let nib = (v >> shift) & 15
 		if nib != 0 || started {
 			buf.Push(digits.ByteAt(nib))
 			started = true
@@ -137,11 +160,13 @@ fun FormatIPv6Bytes(bytes: Array[U8, 16]) -> String {
 	var groups = Array[I64, 8].Zero()
 	var i: I64 = 0
 	for i < 8 {
-		groups[i] = bytes[i * 2] as I64 << 8 | bytes[i * 2 + 1] as I64
+		groups[i] = ((bytes[i * 2] as I64) << 8) | (bytes[i * 2 + 1] as I64)
 		i += 1
 	}
-	if groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0xFFFF {
-		return "::ffff:" + (bytes[12] as I64).ToString() + "." + (bytes[13] as I64).ToString() + "." + (bytes[14] as I64).ToString() + "." + (bytes[15] as I64).ToString()
+	if groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 &&
+			groups[4] == 0 && groups[5] == 0xFFFF {
+		return "::ffff:" + (bytes[12] as I64).ToString() + "." + (bytes[13] as I64).ToString() + "." +
+			(bytes[14] as I64).ToString() + "." + (bytes[15] as I64).ToString()
 	}
 	var bestStart: I64 = -1
 	var bestLen: I64 = 0
@@ -188,7 +213,9 @@ fun FormatIPv6Bytes(bytes: Array[U8, 16]) -> String {
 }
 
 fun DecodeProcIpv4(hex: String) -> ?String {
-	if hex.Len() != 8 { return .None }
+	if hex.Len() != 8 {
+		return .None
+	}
 	let b0 = match ParseHexByte(hex, 0) {
 		.Some(v) => v
 		.None => return .None
@@ -209,7 +236,9 @@ fun DecodeProcIpv4(hex: String) -> ?String {
 }
 
 fun DecodeProcIpv6(hex: String) -> ?String {
-	if hex.Len() != 32 { return .None }
+	if hex.Len() != 32 {
+		return .None
+	}
 	var out = Array[U8, 16].Zero()
 	var w: I64 = 0
 	for w < 4 {
@@ -241,13 +270,17 @@ fun DecodeProcIpv6(hex: String) -> ?String {
 
 fun SplitHostPort(endpoint: String) -> ?struct(String, I64) {
 	let n = endpoint.Len()
-	if n == 0 { return .None }
+	if n == 0 {
+		return .None
+	}
 	let colonOpt = endpoint.LastIndexOf(":")
 	let colon = match colonOpt {
 		.Some(i) => i
 		.None => return .None
 	}
-	if colon <= 0 || colon + 1 >= n { return .None }
+	if colon <= 0 || colon + 1 >= n {
+		return .None
+	}
 	var host = endpoint.Slice(0, colon)
 	let portStr = endpoint.Slice(colon + 1, n)
 	if host.Len() >= 2 && host.ByteAt(0) == b'[' && host.ByteAt(host.Len() - 1) == b']' {
@@ -257,7 +290,9 @@ fun SplitHostPort(endpoint: String) -> ?struct(String, I64) {
 		.Some(p) => p
 		.None => return .None
 	}
-	if port < 1 || port > 65535 { return .None }
+	if port < 1 || port > 65535 {
+		return .None
+	}
 	.Some(.(host, port))
 }
 
@@ -269,7 +304,9 @@ fun ExtractSsProcess(line: String) -> struct(I64, String) {
 		var end = start
 		for end < line.Len() {
 			let b = line.ByteAt(end)
-			if b < b'0' || b > b'9' { break }
+			if b < b'0' || b > b'9' {
+				break
+			}
 			end += 1
 		}
 		if end > start {
@@ -299,14 +336,20 @@ pub fun ParseLinuxProcNetTcp(text: String) -> List[PortBinding] ! CmdKitError {
 	for li < lines.Len() {
 		let trimmed = lines[li].Trim()
 		li += 1
-		if trimmed.Len() == 0 { continue }
-		if trimmed.StartsWith("sl") { continue }
+		if trimmed.Len() == 0 {
+			continue
+		}
+		if trimmed.StartsWith("sl") {
+			continue
+		}
 		let tokens = SplitWhitespace(trimmed)
 		if tokens.Len() < 4 {
 			return .Err(CmdKitError.New(.Parse, "malformed /proc/net/tcp row: " + trimmed))
 		}
 		let st = tokens[3].ToAsciiUpper()
-		if st != "0A" { continue }
+		if st != "0A" {
+			continue
+		}
 		let local = tokens[1]
 		let colon = match local.IndexOf(":") {
 			.Some(i) => i
@@ -357,10 +400,16 @@ pub fun ParseSsListeners(text: String) -> List[PortBinding] ! CmdKitError {
 	for li < lines.Len() {
 		let trimmed = lines[li].Trim()
 		li += 1
-		if trimmed.Len() == 0 { continue }
-		if trimmed.StartsWith("State") || trimmed.StartsWith("Netid") { continue }
+		if trimmed.Len() == 0 {
+			continue
+		}
+		if trimmed.StartsWith("State") || trimmed.StartsWith("Netid") {
+			continue
+		}
 		let tokens = SplitWhitespace(trimmed)
-		if tokens.Len() < 5 { continue }
+		if tokens.Len() < 5 {
+			continue
+		}
 		var idx: I64 = 0
 		var baseProto = "tcp"
 		let t0 = tokens[0].ToAsciiLower()
@@ -368,8 +417,12 @@ pub fun ParseSsListeners(text: String) -> List[PortBinding] ! CmdKitError {
 			baseProto = t0
 			idx = 1
 		}
-		if tokens.Len() <= idx + 3 { continue }
-		if tokens[idx].ToAsciiUpper() != "LISTEN" { continue }
+		if tokens.Len() <= idx + 3 {
+			continue
+		}
+		if tokens[idx].ToAsciiUpper() != "LISTEN" {
+			continue
+		}
 		let local = tokens[idx + 3]
 		let ep = match SplitHostPort(local) {
 			.Some(v) => v
@@ -403,12 +456,20 @@ pub fun ParseLsofListeners(text: String) -> List[PortBinding] ! CmdKitError {
 	for li < lines.Len() {
 		let trimmed = lines[li].Trim()
 		li += 1
-		if trimmed.Len() == 0 { continue }
-		if trimmed.StartsWith("COMMAND") { continue }
+		if trimmed.Len() == 0 {
+			continue
+		}
+		if trimmed.StartsWith("COMMAND") {
+			continue
+		}
 		let tokens = SplitWhitespace(trimmed)
-		if tokens.Len() < 8 { continue }
+		if tokens.Len() < 8 {
+			continue
+		}
 		let last = tokens[tokens.Len() - 1]
-		if last != "(LISTEN)" { continue }
+		if last != "(LISTEN)" {
+			continue
+		}
 		let name = tokens[tokens.Len() - 2]
 		let ep = match SplitHostPort(name) {
 			.Some(v) => v
@@ -419,7 +480,11 @@ pub fun ParseLsofListeners(text: String) -> List[PortBinding] ! CmdKitError {
 			.None => 0
 		}
 		let node = tokens[tokens.Len() - 3].ToAsciiUpper()
-		let typeTok = if tokens.Len() > 4 { tokens[4].ToAsciiUpper() } else { "" }
+		let typeTok = if tokens.Len() > 4 {
+			tokens[4].ToAsciiUpper()
+		} else {
+			""
+		}
 		let proto = if node == "UDP" {
 			"udp"
 		} else if typeTok == "IPV6" || ep.0.Contains(":") {
@@ -449,12 +514,22 @@ pub fun ParseWindowsNetstat(text: String) -> List[PortBinding] ! CmdKitError {
 	for li < lines.Len() {
 		let trimmed = lines[li].Trim()
 		li += 1
-		if trimmed.Len() == 0 { continue }
-		if trimmed.StartsWith("Active ") || trimmed.StartsWith("Proto ") { continue }
+		if trimmed.Len() == 0 {
+			continue
+		}
+		if trimmed.StartsWith("Active ") || trimmed.StartsWith("Proto ") {
+			continue
+		}
 		let tokens = SplitWhitespace(trimmed)
-		if tokens.Len() < 5 { continue }
-		if tokens[0].ToAsciiUpper() != "TCP" { continue }
-		if tokens[3].ToAsciiUpper() != "LISTENING" { continue }
+		if tokens.Len() < 5 {
+			continue
+		}
+		if tokens[0].ToAsciiUpper() != "TCP" {
+			continue
+		}
+		if tokens[3].ToAsciiUpper() != "LISTENING" {
+			continue
+		}
 		let ep = match SplitHostPort(tokens[1]) {
 			.Some(v) => v
 			.None => return .Err(CmdKitError.New(.Parse, "invalid netstat local endpoint: " + tokens[1]))

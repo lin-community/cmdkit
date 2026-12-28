@@ -5,10 +5,14 @@ import std.strings
 import std.testing
 
 fun ArgsEqual(actual: List[String], expected: List[String]) -> Bool {
-	if actual.Len() != expected.Len() { return false }
+	if actual.Len() != expected.Len() {
+		return false
+	}
 	var i: I64 = 0
 	for i < actual.Len() {
-		if actual[i] != expected[i] { return false }
+		if actual[i] != expected[i] {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -17,9 +21,21 @@ fun ArgsEqual(actual: List[String], expected: List[String]) -> Bool {
 // Keep concurrent --race test first per engineering standard C19.
 @Test
 fun TestConcurrentParsersAndServiceValidationRace(t: ^testing.Test) {
-	let procSample = "  sl  local_address rem_address   st\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1\n"
-	let ssSample = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:((\"api\",pid=4242,fd=6))\n"
-	let lsofSample = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnode 777 user 22u IPv6 0x1 0t0 TCP [::1]:3000 (LISTEN)\n"
+	let procSample = """
+		  sl  local_address rem_address   st
+		   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1
+
+		"""
+	let ssSample = """
+		State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+		LISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:(("api",pid=4242,fd=6))
+
+		"""
+	let lsofSample = """
+		COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+		node 777 user 22u IPv6 0x1 0t0 TCP [::1]:3000 (LISTEN)
+
+		"""
 	let netstatSample = "  TCP    0.0.0.0:443    0.0.0.0:0    LISTENING    1200\n"
 
 	let tasks: List[Task[Bool]] = []
@@ -230,7 +246,12 @@ fun TestLoopbackPortProbeAndWaitReady(t: ^testing.Test) {
 // #5: ParseLinuxProcNetTcp (IPv4/IPv6 + LISTEN vs ESTABLISHED + CRLF).
 @Test
 fun TestParseLinuxProcNetTcp(t: ^testing.Test) {
-	let sample = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\r\n" + "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1\r\n" + "   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 101 1\r\n" + "   2: 0100007F:9A12 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 102 1\r\n" + "   3: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 103 1\r\n" + "   4: 0000000000000000FFFF00000100007F:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 104 1\r\n"
+	let sample = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\r\n" +
+		"   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1\r\n" +
+		"   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 101 1\r\n" +
+		"   2: 0100007F:9A12 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 102 1\r\n" +
+		"   3: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 103 1\r\n" +
+		"   4: 0000000000000000FFFF00000100007F:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 104 1\r\n"
 
 	let rows = match ParseLinuxProcNetTcp(sample) {
 		.Ok(r) => r
@@ -262,7 +283,11 @@ fun TestParseLinuxProcNetTcp(t: ^testing.Test) {
 // #6: ParseSsListeners (with pid/process and without pid).
 @Test
 fun TestParseSsListeners(t: ^testing.Test) {
-	let sample = "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess\n" + "LISTEN 0      128          0.0.0.0:8080       0.0.0.0:*    users:((\"nginx\",pid=1234,fd=6))\n" + "LISTEN 0      511             [::]:443           [::]:*    users:((\"caddy\",pid=5678,fd=7))\n" + "LISTEN 0      128        127.0.0.1:5432       0.0.0.0:*\n" + "ESTAB  0      0          127.0.0.1:8080     127.0.0.1:51234\n"
+	let sample = "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess\n" +
+		#"LISTEN 0      128          0.0.0.0:8080       0.0.0.0:*    users:(("nginx",pid=1234,fd=6))\#n"# +
+		#"LISTEN 0      511             [::]:443           [::]:*    users:(("caddy",pid=5678,fd=7))\#n"# +
+		"LISTEN 0      128        127.0.0.1:5432       0.0.0.0:*\n" +
+		"ESTAB  0      0          127.0.0.1:8080     127.0.0.1:51234\n"
 
 	let rows = match ParseSsListeners(sample) {
 		.Ok(r) => r
@@ -290,7 +315,11 @@ fun TestParseSsListeners(t: ^testing.Test) {
 // #7: ParseLsofListeners (*:8080, 127.0.0.1:5432, [::1]:3000).
 @Test
 fun TestParseLsofListeners(t: ^testing.Test) {
-	let sample = "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n" + "node    12345 user   22u  IPv6 0x1234567890abcdef      0t0  TCP *:8080 (LISTEN)\n" + "postgres 5678 user    7u  IPv4 0xabcdef1234567890      0t0  TCP 127.0.0.1:5432 (LISTEN)\n" + "ruby     9999 user    9u  IPv6 0x1111111111111111      0t0  TCP [::1]:3000 (LISTEN)\n" + "curl     2222 user    5u  IPv4 0x2222222222222222      0t0  TCP 127.0.0.1:50000->127.0.0.1:8080 (ESTABLISHED)\n"
+	let sample = "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n" +
+		"node    12345 user   22u  IPv6 0x1234567890abcdef      0t0  TCP *:8080 (LISTEN)\n" +
+		"postgres 5678 user    7u  IPv4 0xabcdef1234567890      0t0  TCP 127.0.0.1:5432 (LISTEN)\n" +
+		"ruby     9999 user    9u  IPv6 0x1111111111111111      0t0  TCP [::1]:3000 (LISTEN)\n" +
+		"curl     2222 user    5u  IPv4 0x2222222222222222      0t0  TCP 127.0.0.1:50000->127.0.0.1:8080 (ESTABLISHED)\n"
 
 	let rows = match ParseLsofListeners(sample) {
 		.Ok(r) => r
@@ -320,7 +349,12 @@ fun TestParseLsofListeners(t: ^testing.Test) {
 // #8: ParseWindowsNetstat (LISTENING vs TIME_WAIT + [::]:443 + CRLF).
 @Test
 fun TestParseWindowsNetstat(t: ^testing.Test) {
-	let sample = "\r\nActive Connections\r\n\r\n" + "  Proto  Local Address          Foreign Address        State           PID\r\n" + "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1024\r\n" + "  TCP    127.0.0.1:8080         127.0.0.1:50000        TIME_WAIT       0\r\n" + "  TCP    [::]:443               [::]:0                 LISTENING       4567\r\n" + "  UDP    0.0.0.0:5353           *:*                                    2000\r\n"
+	let sample = "\r\nActive Connections\r\n\r\n" +
+		"  Proto  Local Address          Foreign Address        State           PID\r\n" +
+		"  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1024\r\n" +
+		"  TCP    127.0.0.1:8080         127.0.0.1:50000        TIME_WAIT       0\r\n" +
+		"  TCP    [::]:443               [::]:0                 LISTENING       4567\r\n" +
+		"  UDP    0.0.0.0:5353           *:*                                    2000\r\n"
 
 	let rows = match ParseWindowsNetstat(sample) {
 		.Ok(r) => r
@@ -343,7 +377,10 @@ fun TestParseWindowsNetstat(t: ^testing.Test) {
 // #9: ValidateServiceName adversarial inputs.
 @Test
 fun TestValidateServiceNameAdversarial(t: ^testing.Test) {
-	let badNames: List[String] = ["nginx;id", "../foo", "a b", "svc\0", "", "a".Repeat(129), "foo|bar", "`whoami`", "dir\\svc", "-rf"]
+	let badNames: List[String] = [
+		"nginx;id", "../foo", "a b", "svc\0", "", "a".Repeat(129), "foo|bar", "`whoami`",
+		"dir\\svc", "-rf",
+	]
 	var i: I64 = 0
 	for i < badNames.Len() {
 		match ValidateServiceName(badNames[i]) {
@@ -353,7 +390,9 @@ fun TestValidateServiceNameAdversarial(t: ^testing.Test) {
 		i += 1
 	}
 
-	let okNames: List[String] = ["nginx", "postgresql@16", "com.example.daemon", "my_svc-01.service", "a".Repeat(128)]
+	let okNames: List[String] = [
+		"nginx", "postgresql@16", "com.example.daemon", "my_svc-01.service", "a".Repeat(128),
+	]
 	i = 0
 	for i < okNames.Len() {
 		match ValidateServiceName(okNames[i]) {
@@ -369,7 +408,7 @@ fun TestValidateServiceNameAdversarial(t: ^testing.Test) {
 fun TestServiceAllFiveBackendsMocked(t: ^testing.Test) {
 	let recorded: List[String] = []
 	let mode = box ""
-	let runner = MockRunner((spec) => {
+	let runner = MockRunner { spec =>
 		recorded.Push(spec.program + " " + String.Join(spec.args.AsSlice(), " "))
 		let m = *mode
 		if m == "systemd-running" {
@@ -385,7 +424,7 @@ fun TestServiceAllFiveBackendsMocked(t: ^testing.Test) {
 			return .Ok(CommandOutput{ exitCode: 0; stdout: "mystery\n"; stderr: "" })
 		}
 		if m == "launchd-running" {
-			return .Ok(CommandOutput{ exitCode: 0; stdout: "{\n \"PID\" = 424;\n};\n"; stderr: "" })
+			return .Ok(CommandOutput{ exitCode: 0; stdout: #"{\#n "PID" = 424;\#n};\#n"#; stderr: "" })
 		}
 		if m == "brew-running" {
 			return .Ok(CommandOutput{ exitCode: 0; stdout: "Running: true\n"; stderr: "" })
@@ -394,7 +433,7 @@ fun TestServiceAllFiveBackendsMocked(t: ^testing.Test) {
 			return .Ok(CommandOutput{ exitCode: 0; stdout: "STATE : 2 START_PENDING\n"; stderr: "" })
 		}
 		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
-	})
+	}
 
 	*mode = "systemd-running"
 	let s1 = match ServiceStatus(runner, .Systemd, "nginx") {
@@ -521,10 +560,10 @@ fun TestServiceAllFiveBackendsMocked(t: ^testing.Test) {
 @Test
 fun TestKillPidRejectsProtectedPids(t: ^testing.Test) {
 	let calls = box 0
-	let runner = MockRunner((_spec) => {
+	let runner = MockRunner { _spec =>
 		*calls += 1
 		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
-	})
+	}
 	let badPids: List[I64] = [-1, 0, 1]
 	var i: I64 = 0
 	for i < badPids.Len() {
@@ -538,7 +577,7 @@ fun TestKillPidRejectsProtectedPids(t: ^testing.Test) {
 
 	let capturedProg = box ""
 	let capturedArgs: List[String] = []
-	let okRunner = MockRunner((spec) => {
+	let okRunner = MockRunner { spec =>
 		*capturedProg = spec.program
 		capturedArgs.Clear()
 		var k: I64 = 0
@@ -547,7 +586,7 @@ fun TestKillPidRejectsProtectedPids(t: ^testing.Test) {
 			k += 1
 		}
 		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
-	})
+	}
 	match KillPidForOs(okRunner, "linux", 4321, false) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail(e.ToString())
@@ -567,7 +606,7 @@ fun TestKillPidRejectsProtectedPids(t: ^testing.Test) {
 @Test
 fun TestReleasePortBranches(t: ^testing.Test) {
 	let killedPids: List[String] = []
-	let runner = MockRunner((spec) => {
+	let runner = MockRunner { spec =>
 		if spec.program == "kill" && spec.args.Len() == 2 {
 			killedPids.Push(spec.args[1])
 			return .Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
@@ -587,7 +626,7 @@ fun TestReleasePortBranches(t: ^testing.Test) {
 			})
 		}
 		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
-	})
+	}
 
 	let owned = PortBinding{
 		proto: "tcp"
@@ -633,7 +672,9 @@ fun TestReleasePortBranches(t: ^testing.Test) {
 // #13: Port bounds validation (0, 65536, -5).
 @Test
 fun TestPortBoundsValidation(t: ^testing.Test) {
-	let runner = MockRunner((_spec) => { .Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" }) })
+	let runner = MockRunner { _spec =>
+		.Ok(CommandOutput{ exitCode: 0; stdout: ""; stderr: "" })
+	}
 	let badPorts: List[I64] = [0, 65536, -5]
 	var i: I64 = 0
 	for i < badPorts.Len() {
