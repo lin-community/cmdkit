@@ -93,7 +93,7 @@ fun HexVal(b: U8) -> I64 {
 }
 
 fun ParseHexByte(s: String, off: I64) -> ?I64 {
-	if off + 2 > s.Len() {
+	if off < 0 || off > s.Len() || s.Len() - off < 2 {
 		return .None
 	}
 	let hi = HexVal(s.ByteAt(off))
@@ -142,18 +142,20 @@ fun FormatHexGroup(v: I64) -> String {
 		return "0"
 	}
 	let digits = "0123456789abcdef"
-	let buf: List[U8] = []
+	var buf = Array[U8, 4].Zero()
+	var n: I64 = 0
 	var started = false
 	var shift = 12
 	for shift >= 0 {
 		let nib = (v >> shift) & 15
 		if nib != 0 || started {
-			buf.Push(digits.ByteAt(nib))
+			buf[n] = digits.ByteAt(nib)
+			n += 1
 			started = true
 		}
 		shift -= 4
 	}
-	String.FromBytes(buf.AsSlice())
+	String.FromBytes(buf.AsSlice()[0..n])
 }
 
 fun FormatIPv6Bytes(bytes: Array[U8, 16]) -> String {
