@@ -2,10 +2,14 @@
 
 @file:When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS)
 
+import core.atomic
 import std.io
 import std.os
 import std.process
 import std.time
+
+const STREAM_CHUNK_BYTES: I64 = 4096
+const POLL_STEP_MS: I64 = 15
 
 fun MapProcessIoError(e: io.IoError) -> CmdKitError {
 	let kind: CmdKitErrorKind = match e.kind {
@@ -35,7 +39,7 @@ fun PlatformSleepMillis(ms: I64) {
 	time.SleepMillis(ms)
 }
 
-fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
+fun BuildProcessCommand(spec: CommandSpec) -> process.Command {
 	var cmd = process.Command.New(spec.program)
 	if spec.args.Len() > 0 {
 		cmd.Args(spec.args.AsSlice())
@@ -52,9 +56,263 @@ fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
 		}
 		ki += 1
 	}
+	cmd
+}
+
+fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
+	let cmd = BuildProcessCommand(spec)
 	let out = match cmd.Output() {
 		.Ok(o) => o
 		.Err(e) => return .Err(MapProcessIoError(e))
 	}
 	.Ok(CommandOutput{ exitCode: out.status; stdout: out.stdout; stderr: out.stderr })
+}
+
+// Uses Stdio.Null with zero sibling blocking pipe-reader coroutines so timer
+// wakeups remain 100% deterministic (immune to LIN_ISSUES.md #ISSUE-136) and
+// output can never deadlock a 64 KiB OS pipe buffer.
+fun PlatformRunStatusWithTimeout(spec: CommandSpec, timeoutMs: I64) -> I64 ! CmdKitError {
+	var cmd = BuildProcessCommand(spec)
+	cmd.Stdout(.Null)
+	cmd.Stderr(.Null)
+	var child = match cmd.Spawn() {
+		.Ok(c) => c
+		.Err(e) => return .Err(MapProcessIoError(e))
+	}
+	let startNs = time.NowNanos()
+	let timeoutNs = timeoutMs * 1_000_000
+	for true {
+		match child.TryWait() {
+			.Ok(opt) => {
+				if let .Some(code) = opt {
+					return .Ok(code)
+				}
+			}
+			.Err(e) => {
+				_ = child.Kill()
+				_ = child.Wait()
+				return .Err(MapProcessIoError(e))
+			}
+		}
+		if time.NowNanos() - startNs >= timeoutNs {
+			_ = child.Kill()
+			_ = child.Wait()
+			return .Err(CmdKitError.New(.Timeout, "command exceeded timeout of " + timeoutMs.ToString() + " ms and was killed"))
+		}
+		time.SleepMillis(POLL_STEP_MS)
+	}
+	.Ok(0)
+}
+
+fun DrainStdout(
+	pipe: ?process.ChildStdout,
+	totalBytes: ^atomic.I64,
+	limitExceeded: ^atomic.Bool,
+	maxOutputBytes: I64,
+	capture: Bool,
+	onChunk: ?((String) -> Unit),
+	cbLock: ^Mutex[Bool],
+) -> String {
+	match pipe {
+		.Some(p) => {
+			var r = p
+			let acc = List[U8].New()
+			let chunk = List[U8].New()
+			for true {
+				chunk.Clear()
+				let got = match r.Read(chunk, STREAM_CHUNK_BYTES) {
+					.Ok(n) => n
+					.Err(_) => break
+				}
+				if got <= 0 {
+					break
+				}
+				let prev = (*totalBytes).FetchAdd(got)
+				if prev > maxOutputBytes || got > maxOutputBytes - prev {
+					(*limitExceeded).Store(true)
+					break
+				}
+				if let .Some(cb) = onChunk {
+					let s = String.FromBytes(chunk.AsSlice())
+					_ = (*cbLock).With { _ =>
+						cb(s)
+						0
+					}
+				}
+				if capture {
+					acc.AppendSlice(chunk.AsSlice())
+				}
+			}
+			r.Close()
+			if capture {
+				String.FromBytes(acc.AsSlice())
+			} else {
+				""
+			}
+		}
+		.None => ""
+	}
+}
+
+fun DrainStderr(
+	pipe: ?process.ChildStderr,
+	totalBytes: ^atomic.I64,
+	limitExceeded: ^atomic.Bool,
+	maxOutputBytes: I64,
+	capture: Bool,
+	onChunk: ?((String) -> Unit),
+	cbLock: ^Mutex[Bool],
+) -> String {
+	match pipe {
+		.Some(p) => {
+			var r = p
+			let acc = List[U8].New()
+			let chunk = List[U8].New()
+			for true {
+				chunk.Clear()
+				let got = match r.Read(chunk, STREAM_CHUNK_BYTES) {
+					.Ok(n) => n
+					.Err(_) => break
+				}
+				if got <= 0 {
+					break
+				}
+				let prev = (*totalBytes).FetchAdd(got)
+				if prev > maxOutputBytes || got > maxOutputBytes - prev {
+					(*limitExceeded).Store(true)
+					break
+				}
+				if let .Some(cb) = onChunk {
+					let s = String.FromBytes(chunk.AsSlice())
+					_ = (*cbLock).With { _ =>
+						cb(s)
+						0
+					}
+				}
+				if capture {
+					acc.AppendSlice(chunk.AsSlice())
+				}
+			}
+			r.Close()
+			if capture {
+				String.FromBytes(acc.AsSlice())
+			} else {
+				""
+			}
+		}
+		.None => ""
+	}
+}
+
+fun WaitChildInto(child: process.Child, doneCh: Channel[I64]) -> I64 {
+	var c = child
+	let code = match c.Wait() {
+		.Ok(v) => v
+		.Err(_) => -1
+	}
+	_ = doneCh <- code
+	code
+}
+
+fun RunProcessManaged(
+	spec: CommandSpec,
+	maxOutputBytes: I64,
+	timeoutMs: I64,
+	capture: Bool,
+	onStdout: ?((String) -> Unit),
+	onStderr: ?((String) -> Unit),
+) -> CommandOutput ! CmdKitError {
+	var cmd = BuildProcessCommand(spec)
+	cmd.Stdout(.Piped)
+	cmd.Stderr(.Piped)
+	var child = match cmd.Spawn() {
+		.Ok(c) => c
+		.Err(e) => return .Err(MapProcessIoError(e))
+	}
+	let totalBytes = box atomic.I64.New(0)
+	let limitExceeded = box atomic.Bool.New(false)
+	let cbLock = box Mutex[Bool].New(false)
+	let outPipe = child.TakeStdout()
+	let errPipe = child.TakeStderr()
+	let outTask = spawn DrainStdout(outPipe, totalBytes, limitExceeded, maxOutputBytes, capture, onStdout, cbLock)
+	let errTask = spawn DrainStderr(errPipe, totalBytes, limitExceeded, maxOutputBytes, capture, onStderr, cbLock)
+
+	// Event-driven wait on a dedicated child waiter task so timeout kills never
+	// race with coroutine sleep scheduling while pipe readers are in blocking read(2).
+	// WORKAROUND(lin): Child.Wait() runs on its own task and signals doneCh;
+	// Kill() is safe to invoke concurrently per std.process.Child.Kill contract.
+	let doneCh = Channel[I64].New(1)
+	let waitTask = spawn WaitChildInto(child, doneCh)
+
+	let startNs = time.NowNanos()
+	let hasTimeout = timeoutMs > 0
+	let timeoutNs = timeoutMs * 1_000_000
+	var exitCode: I64 = 0
+	var timedOut = false
+	var exceeded = false
+	var done = false
+	for !done {
+		if (*limitExceeded).Load() {
+			exceeded = true
+			_ = child.Kill()
+			exitCode = waitTask.Join()
+			done = true
+			break
+		}
+		var stepMs = POLL_STEP_MS
+		if hasTimeout {
+			let elapsed = time.NowNanos() - startNs
+			if elapsed >= timeoutNs {
+				timedOut = true
+				_ = child.Kill()
+				exitCode = waitTask.Join()
+				done = true
+				break
+			}
+			let remMs = (timeoutNs - elapsed) / 1_000_000
+			if remMs + 1 < stepMs {
+				stepMs = if remMs < 1 { 1 } else { remMs + 1 }
+			}
+		}
+		match doneCh.RecvTimeoutMs(stepMs) {
+			.Ok(code) => {
+				exitCode = code
+				_ = waitTask.Join()
+				done = true
+			}
+			.Closed => {
+				exitCode = waitTask.Join()
+				done = true
+			}
+			.Empty => {}
+		}
+	}
+	let stdoutStr = outTask.Join()
+	let stderrStr = errTask.Join()
+	if exceeded || (*limitExceeded).Load() {
+		return .Err(CmdKitError.New(.LimitExceeded, "command output exceeds maxOutputBytes limit of " + maxOutputBytes.ToString()))
+	}
+	if timedOut {
+		return .Err(CmdKitError.New(.Timeout, "command exceeded timeout of " + timeoutMs.ToString() + " ms and was killed"))
+	}
+	.Ok(CommandOutput{ exitCode: exitCode; stdout: stdoutStr; stderr: stderrStr })
+}
+
+fun PlatformRunCommandWithTimeout(
+	spec: CommandSpec,
+	maxOutputBytes: I64,
+	timeoutMs: I64,
+) -> CommandOutput ! CmdKitError {
+	RunProcessManaged(spec, maxOutputBytes, timeoutMs, true, .None, .None)
+}
+
+fun PlatformRunCommandStreaming(
+	spec: CommandSpec,
+	maxOutputBytes: I64,
+	timeoutMs: I64,
+	onStdout: (String) -> Unit,
+	onStderr: (String) -> Unit,
+) -> I64 ! CmdKitError {
+	let out = try RunProcessManaged(spec, maxOutputBytes, timeoutMs, false, .Some(onStdout), .Some(onStderr))
+	.Ok(out.exitCode)
 }

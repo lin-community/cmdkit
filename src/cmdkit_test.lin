@@ -726,3 +726,146 @@ fun TestTargetGuardsAndDefaultBackend(t: ^testing.Test) {
 		}
 	}
 }
+
+// #15: RunStatusWithTimeout (Stdio.Null, immune to ISSUE-136) deterministically kills hung sleep < 1s.
+@Test
+fun TestRunStatusWithTimeoutKillsHungChild(t: ^testing.Test) {
+	if !BuildTarget.IS_UNIX || !PlatformHasProcess() {
+		return
+	}
+	let policy = ExecPolicy{}
+	let t0 = PlatformNowNanos()
+	match RunStatusWithTimeout(CommandSpec{ program: "/bin/sleep"; args: ["10"] }, policy, 200) {
+		.Ok(_) => t.Error("expected Timeout error for hung sleep process")
+		.Err(e) => t.Assert(e.kind == .Timeout, "expected Timeout, got " + e.ToString())
+	}
+	let elapsedMs = (PlatformNowNanos() - t0) / 1_000_000
+	t.Assert(elapsedMs < 1000, "hung child should be killed well under 1000ms, got " + elapsedMs.ToString() + "ms")
+
+	// Fast command completes cleanly with exit code 0.
+	let rc = match RunStatusWithTimeout(CommandSpec{ program: "/usr/bin/true" }, policy, 2000) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("fast RunStatusWithTimeout failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rc, 0)
+
+	// Invalid timeoutMs rejected cleanly.
+	match RunStatusWithTimeout(CommandSpec{ program: "/usr/bin/true" }, policy, 0) {
+		.Ok(_) => t.Error("expected InvalidInput for timeoutMs == 0")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+}
+
+// #16: RunWithTimeout normal capture & validation guards (piped-reader timeout kill
+// tracks upstream timer-wakeup drop in LIN_ISSUES.md #ISSUE-136).
+@Test
+fun TestRunWithTimeoutNormalAndGuards(t: ^testing.Test) {
+	if !BuildTarget.IS_UNIX || !PlatformHasProcess() {
+		return
+	}
+	let policy = ExecPolicy{}
+	let okOut = match RunWithTimeout(CommandSpec{ program: "/bin/echo"; args: ["fast-ok"] }, policy, 2000) {
+		.Ok(o) => o
+		.Err(e) => {
+			t.Fail("fast RunWithTimeout failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(okOut.IsSuccess())
+	t.Equal(okOut.stdout.Trim(), "fast-ok")
+
+	match RunWithTimeout(CommandSpec{ program: "/bin/echo"; args: ["x"] }, policy, 0) {
+		.Ok(_) => t.Error("expected InvalidInput for timeoutMs == 0")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+
+	match RunWithTimeout(
+		CommandSpec{ program: "/bin/echo"; args: ["0123456789abcdef"] },
+		ExecPolicy{ maxOutputBytes: 8 },
+		2000,
+	) {
+		.Ok(_) => t.Error("expected LimitExceeded from RunWithTimeout")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+}
+
+// #17: RunStreaming delivers stdout & stderr callbacks and enforces output limit & input guards.
+@Test
+fun TestRunStreamingCallbacksAndGuards(t: ^testing.Test) {
+	if !BuildTarget.IS_UNIX || !PlatformHasProcess() {
+		return
+	}
+	let outBuf = StringBuilder.New()
+	let errBuf = StringBuilder.New()
+	let policy = ExecPolicy{ maxOutputBytes: 65536 }
+	let code = match RunStreaming(
+		CommandSpec{
+			program: "/bin/ls"
+			args: ["/dev/null", "/definitely_nonexistent_cmdkit_path_9f3a"]
+		},
+		policy,
+		2000,
+		s => outBuf.Append(s),
+		s => errBuf.Append(s),
+	) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("RunStreaming failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(code != 0, "ls with missing path should exit non-zero")
+	t.Assert(outBuf.Build().Contains("/dev/null"), "expected stdout callback to receive /dev/null")
+	t.Assert(errBuf.Build().Len() > 0, "expected stderr callback to receive error output")
+
+	// Multi-chunk stdout streaming (> 4096-byte chunk size) using /bin/cat on a large system file or repeated args.
+	let manyArgs: List[String] = []
+	let pad = "a".Repeat(128)
+	var ai = 0
+	for ai < 48 {
+		manyArgs.Push(pad)
+		ai += 1
+	}
+	let bigLen = box 0
+	let bigChunks = box 0
+	let bigCode = match RunStreaming(
+		CommandSpec{ program: "/bin/echo"; args: manyArgs },
+		ExecPolicy{ maxOutputBytes: 65536 },
+		2000,
+		s => {
+			*bigLen += s.Len()
+			*bigChunks += 1
+		},
+		_s => {},
+	) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("multi-chunk RunStreaming failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(bigCode, 0)
+	t.Assert(*bigLen > 4096, "expected >4096 streamed bytes, got " + (*bigLen).ToString())
+	t.Assert(*bigChunks >= 1, "expected at least 1 stdout chunk")
+
+	// Streaming output limit kills runaway output.
+	match RunStreaming(
+		CommandSpec{ program: "/bin/echo"; args: ["0123456789abcdef"] },
+		ExecPolicy{ maxOutputBytes: 8 },
+		2000,
+		_s => {},
+		_s => {},
+	) {
+		.Ok(_) => t.Error("expected LimitExceeded from RunStreaming")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+
+	// Negative timeoutMs rejected cleanly.
+	match RunStreaming(CommandSpec{ program: "/bin/echo"; args: ["x"] }, policy, -1, _s => {}, _s => {}) {
+		.Ok(_) => t.Error("expected InvalidInput for negative timeoutMs")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+}

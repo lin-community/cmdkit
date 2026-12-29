@@ -120,3 +120,55 @@ pub fun NativeRunner(policy: ExecPolicy) -> CommandRunner {
 pub fun MockRunner(handler: (CommandSpec) -> CommandOutput ! CmdKitError) -> CommandRunner {
 	CommandRunner{ run: handler }
 }
+
+/// Runs `spec` via `argv` (never a shell) enforcing `policy` with `Stdio.Null`
+/// stdout/stderr and kills + reaps the child if it does not exit within `timeoutMs`.
+///
+/// Because no sibling pipe-reader coroutines block in `read(2)`, this surface is
+/// immune to >64 KiB pipe deadlocks and to the upstream timer-wakeup drop tracked
+/// in `LIN_ISSUES.md #ISSUE-136`. Returns the child exit code on completion.
+pub fun RunStatusWithTimeout(spec: CommandSpec, policy: ExecPolicy, timeoutMs: I64) -> I64 ! CmdKitError {
+	if timeoutMs <= 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "timeoutMs must be positive"))
+	}
+	try ValidateCommandSpec(spec, policy)
+	PlatformRunStatusWithTimeout(spec, timeoutMs)
+}
+
+/// Runs `spec` via `argv` (never a shell) enforcing `policy` and killing the child
+/// process if it does not exit within `timeoutMs` milliseconds.
+///
+/// The child is always reaped with `Wait()` after `Kill()` so no zombie process lingers.
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-136 — when sibling pipe-reader coroutines
+// block in `ProcEnterBlocking()`, `time.SleepMillis`/`Channel.RecvTimeoutMs` can drop
+// timer wakeups until the child closes its pipes. Prefer `RunStatusWithTimeout` when
+// deterministic hard-kill latency is required without captured stdout/stderr.
+pub fun RunWithTimeout(spec: CommandSpec, policy: ExecPolicy, timeoutMs: I64) -> CommandOutput ! CmdKitError {
+	if timeoutMs <= 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "timeoutMs must be positive"))
+	}
+	try ValidateCommandSpec(spec, policy)
+	let out = try PlatformRunCommandWithTimeout(spec, policy.maxOutputBytes, timeoutMs)
+	try CheckOutputLimit(out, policy.maxOutputBytes)
+	.Ok(out)
+}
+
+/// Runs `spec` via `argv` (never a shell), invoking `onStdout` and `onStderr` with
+/// captured chunks as the process runs. Callbacks are serialized so they never race.
+///
+/// Pass `timeoutMs > 0` to request a hard timeout with `Kill()` + `Wait()` reaping
+/// (subject to upstream `LIN_ISSUES.md #ISSUE-136` while pipe readers are active),
+/// or `timeoutMs == 0` for no hard timeout. Returns the child exit code on success.
+pub fun RunStreaming(
+	spec: CommandSpec,
+	policy: ExecPolicy,
+	timeoutMs: I64,
+	onStdout: (String) -> Unit,
+	onStderr: (String) -> Unit,
+) -> I64 ! CmdKitError {
+	if timeoutMs < 0 {
+		return .Err(CmdKitError.New(.InvalidInput, "timeoutMs must be non-negative"))
+	}
+	try ValidateCommandSpec(spec, policy)
+	PlatformRunCommandStreaming(spec, policy.maxOutputBytes, timeoutMs, onStdout, onStderr)
+}

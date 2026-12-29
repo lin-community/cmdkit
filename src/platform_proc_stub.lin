@@ -22,3 +22,25 @@ fun PlatformSleepMillis(_ms: I64) {}
 fun PlatformRunCommand(_spec: CommandSpec) -> CommandOutput ! CmdKitError {
 	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
 }
+
+fun PlatformRunStatusWithTimeout(_spec: CommandSpec, _timeoutMs: I64) -> I64 ! CmdKitError {
+	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
+}
+
+fun PlatformRunCommandWithTimeout(
+	_spec: CommandSpec,
+	_maxOutputBytes: I64,
+	_timeoutMs: I64,
+) -> CommandOutput ! CmdKitError {
+	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
+}
+
+fun PlatformRunCommandStreaming(
+	_spec: CommandSpec,
+	_maxOutputBytes: I64,
+	_timeoutMs: I64,
+	_onStdout: (String) -> Unit,
+	_onStderr: (String) -> Unit,
+) -> I64 ! CmdKitError {
+	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
+}
