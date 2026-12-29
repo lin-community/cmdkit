@@ -10,6 +10,19 @@ import std.time
 
 const STREAM_CHUNK_BYTES: I64 = 4096
 const POLL_STEP_MS: I64 = 15
+const MAX_I64: I64 = 9223372036854775807
+const MAX_TIMEOUT_MS: I64 = 9223372036854 // MAX_I64 / 1_000_000
+
+/// Converts `timeoutMs` to nanoseconds without overflowing `I64`.
+fun TimeoutMsToNanos(timeoutMs: I64) -> I64 {
+	if timeoutMs <= 0 {
+		return 0
+	}
+	if timeoutMs >= MAX_TIMEOUT_MS {
+		return MAX_I64
+	}
+	timeoutMs * 1_000_000
+}
 
 fun MapProcessIoError(e: io.IoError) -> CmdKitError {
 	let kind: CmdKitErrorKind = match e.kind {
@@ -80,7 +93,7 @@ fun PlatformRunStatusWithTimeout(spec: CommandSpec, timeoutMs: I64) -> I64 ! Cmd
 		.Err(e) => return .Err(MapProcessIoError(e))
 	}
 	let startNs = time.NowNanos()
-	let timeoutNs = timeoutMs * 1_000_000
+	let timeoutNs = TimeoutMsToNanos(timeoutMs)
 	for true {
 		match child.TryWait() {
 			.Ok(opt) => {
@@ -246,7 +259,7 @@ fun RunProcessManaged(
 
 	let startNs = time.NowNanos()
 	let hasTimeout = timeoutMs > 0
-	let timeoutNs = timeoutMs * 1_000_000
+	let timeoutNs = TimeoutMsToNanos(timeoutMs)
 	var exitCode: I64 = 0
 	var timedOut = false
 	var exceeded = false

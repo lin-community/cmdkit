@@ -868,4 +868,22 @@ fun TestRunStreamingCallbacksAndGuards(t: ^testing.Test) {
 		.Ok(_) => t.Error("expected InvalidInput for negative timeoutMs")
 		.Err(e) => t.Assert(e.kind == .InvalidInput)
 	}
+
+	// Huge timeoutMs clamps against I64_MAX / 1_000_000 overflow instead of wrapping negative.
+	if PlatformHasProcess() {
+		let maxI64: I64 = 9223372036854775807
+		let clamped = TimeoutMsToNanos(maxI64)
+		t.Equal(clamped, maxI64)
+		t.Equal(TimeoutMsToNanos(9223372036855), maxI64)
+		t.Equal(TimeoutMsToNanos(0), 0)
+		t.Equal(TimeoutMsToNanos(250), 250_000_000)
+		let code = match RunStatusWithTimeout(CommandSpec{ program: "/bin/echo"; args: ["ok"] }, policy, maxI64) {
+			.Ok(c) => c
+			.Err(e) => {
+				t.Fail("huge timeoutMs must not overflow and fail immediately: " + e.ToString())
+				return
+			}
+		}
+		t.Equal(code, 0)
+	}
 }
