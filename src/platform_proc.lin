@@ -81,9 +81,8 @@ fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
 	.Ok(CommandOutput{ exitCode: out.status; stdout: out.stdout; stderr: out.stderr })
 }
 
-// Uses Stdio.Null with zero sibling blocking pipe-reader coroutines so timer
-// wakeups remain 100% deterministic (immune to LIN_ISSUES.md #ISSUE-136) and
-// output can never deadlock a 64 KiB OS pipe buffer.
+// Uses Stdio.Null so callers that only need exit status avoid pipe allocation
+// and can never stall on a full 64 KiB OS pipe buffer.
 fun PlatformRunStatusWithTimeout(spec: CommandSpec, timeoutMs: I64) -> I64 ! CmdKitError {
 	var cmd = BuildProcessCommand(spec)
 	cmd.Stdout(.Null)
@@ -250,10 +249,9 @@ fun RunProcessManaged(
 	let outTask = spawn DrainStdout(outPipe, totalBytes, limitExceeded, maxOutputBytes, capture, onStdout, cbLock)
 	let errTask = spawn DrainStderr(errPipe, totalBytes, limitExceeded, maxOutputBytes, capture, onStderr, cbLock)
 
-	// Event-driven wait on a dedicated child waiter task so timeout kills never
-	// race with coroutine sleep scheduling while pipe readers are in blocking read(2).
-	// WORKAROUND(lin): Child.Wait() runs on its own task and signals doneCh;
-	// Kill() is safe to invoke concurrently per std.process.Child.Kill contract.
+	// Event-driven wait on a dedicated child waiter task so early child exit
+	// wakes immediately without polling delay; Child.Kill() is concurrency-safe
+	// with Child.Wait() per std.process.Child contract.
 	let doneCh = Channel[I64].New(1)
 	let waitTask = spawn WaitChildInto(child, doneCh)
 

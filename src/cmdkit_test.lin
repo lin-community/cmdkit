@@ -727,7 +727,7 @@ fun TestTargetGuardsAndDefaultBackend(t: ^testing.Test) {
 	}
 }
 
-// #15: RunStatusWithTimeout (Stdio.Null, immune to ISSUE-136) deterministically kills hung sleep < 1s.
+// #15: RunStatusWithTimeout (Stdio.Null) deterministically kills hung sleep < 1s.
 @Test
 fun TestRunStatusWithTimeoutKillsHungChild(t: ^testing.Test) {
 	if !BuildTarget.IS_UNIX || !PlatformHasProcess() {
@@ -759,8 +759,7 @@ fun TestRunStatusWithTimeoutKillsHungChild(t: ^testing.Test) {
 	}
 }
 
-// #16: RunWithTimeout normal capture & validation guards (piped-reader timeout kill
-// tracks upstream timer-wakeup drop in LIN_ISSUES.md #ISSUE-136).
+// #16: RunWithTimeout normal capture, deterministic pipe-capture timeout kill, & validation guards.
 @Test
 fun TestRunWithTimeoutNormalAndGuards(t: ^testing.Test) {
 	if !BuildTarget.IS_UNIX || !PlatformHasProcess() {
@@ -776,6 +775,18 @@ fun TestRunWithTimeoutNormalAndGuards(t: ^testing.Test) {
 	}
 	t.Assert(okOut.IsSuccess())
 	t.Equal(okOut.stdout.Trim(), "fast-ok")
+
+	// Deterministic pipe-capture hard timeout kills hung child well under 1s.
+	let t0 = PlatformNowNanos()
+	match RunWithTimeout(CommandSpec{ program: "/bin/sleep"; args: ["10"] }, policy, 200) {
+		.Ok(_) => t.Error("expected Timeout error from RunWithTimeout for hung sleep process")
+		.Err(e) => t.Assert(e.kind == .Timeout, "expected Timeout, got " + e.ToString())
+	}
+	let elapsedMs = (PlatformNowNanos() - t0) / 1_000_000
+	t.Assert(
+		elapsedMs < 1000,
+		"RunWithTimeout hung child should be killed well under 1000ms, got " + elapsedMs.ToString() + "ms",
+	)
 
 	match RunWithTimeout(CommandSpec{ program: "/bin/echo"; args: ["x"] }, policy, 0) {
 		.Ok(_) => t.Error("expected InvalidInput for timeoutMs == 0")
@@ -862,6 +873,32 @@ fun TestRunStreamingCallbacksAndGuards(t: ^testing.Test) {
 		.Ok(_) => t.Error("expected LimitExceeded from RunStreaming")
 		.Err(e) => t.Assert(e.kind == .LimitExceeded)
 	}
+
+	// Deterministic streaming timeout kills hung child well under 1s while delivering prior output.
+	let partialBuf = StringBuilder.New()
+	let streamT0 = PlatformNowNanos()
+	match RunStreaming(
+		CommandSpec{
+			program: "/bin/sh"
+			args: ["-c", "echo streamed-before-hang; exec /bin/sleep 10"]
+		},
+		policy,
+		200,
+		s => partialBuf.Append(s),
+		_s => {},
+	) {
+		.Ok(_) => t.Error("expected Timeout error from RunStreaming for hung child")
+		.Err(e) => t.Assert(e.kind == .Timeout, "expected Timeout, got " + e.ToString())
+	}
+	let streamElapsedMs = (PlatformNowNanos() - streamT0) / 1_000_000
+	t.Assert(
+		streamElapsedMs < 1000,
+		"RunStreaming hung child should be killed well under 1000ms, got " + streamElapsedMs.ToString() + "ms",
+	)
+	t.Assert(
+		partialBuf.Build().Contains("streamed-before-hang"),
+		"expected RunStreaming callback to receive chunk emitted before hang",
+	)
 
 	// Negative timeoutMs rejected cleanly.
 	match RunStreaming(CommandSpec{ program: "/bin/echo"; args: ["x"] }, policy, -1, _s => {}, _s => {}) {
