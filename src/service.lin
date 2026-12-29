@@ -66,23 +66,30 @@ pub struct ServiceInfo {
 ///
 /// Additionally rejects path traversal (`..`) and leading `-` to guard against option injection.
 pub fun ValidateServiceName(name: String) -> Unit ! CmdKitError {
-	let n = name.Len()
+	let bs = name.Bytes()
+	let n = bs.Len()
 	if n == 0 || n > 128 {
 		return .Err(CmdKitError.New(.InvalidInput, "service name length must be in 1..=128"))
 	}
-	if name.ByteAt(0) == b'-' {
+	if bs[0] == b'-' {
 		return .Err(CmdKitError.New(.InvalidInput, "service name must not start with '-'"))
 	}
-	if name.Contains("..") {
-		return .Err(CmdKitError.New(.InvalidInput, "service name must not contain '..'"))
-	}
+	var prevDot = false
 	var i: I64 = 0
 	for i < n {
-		let b = name.ByteAt(i)
+		let b = bs[i]
 		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
 			b == b'.' || b == b'_' || b == b'@' || b == b'-'
 		if !ok {
 			return .Err(CmdKitError.New(.InvalidInput, "invalid character in service name"))
+		}
+		if b == b'.' {
+			if prevDot {
+				return .Err(CmdKitError.New(.InvalidInput, "service name must not contain '..'"))
+			}
+			prevDot = true
+		} else {
+			prevDot = false
 		}
 		i += 1
 	}

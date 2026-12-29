@@ -7,7 +7,7 @@
 //! - Sans-IO listening table parsers work on every target including `wasm32`, `js`, and `bare`.
 
 /// Current package version.
-pub const VERSION: String = "0.1.3"
+pub const VERSION: String = "0.1.4"
 
 const MAX_I64: I64 = 9223372036854775807
 const MAX_TIMEOUT_MS: I64 = 9223372036854 // MAX_I64 / 1_000_000
@@ -87,16 +87,24 @@ def CmdKitError: ToString {
 	}
 }
 
-fun ContainsNulByte(s: String) -> Bool {
-	let n = s.Len()
+@Inline
+@NoGC
+fun ContainsNulSlice(bs: Slice[U8]) -> Bool {
+	let n = bs.Len()
 	var i: I64 = 0
 	for i < n {
-		if s.ByteAt(i) == 0u8 {
+		if bs[i] == 0u8 {
 			return true
 		}
 		i += 1
 	}
 	false
+}
+
+@Inline
+@NoGC
+fun ContainsNulByte(s: String) -> Bool {
+	ContainsNulSlice(s.Bytes())
 }
 
 fun ValidatePort(port: I64) -> Unit ! CmdKitError {
@@ -116,10 +124,13 @@ fun ValidateHost(host: String) -> Unit ! CmdKitError {
 	.Ok(.())
 }
 
+@Inline
 fun StringListContains(items: List[String], target: String) -> Bool {
+	let s = items.AsSlice()
+	let n = s.Len()
 	var i: I64 = 0
-	for i < items.Len() {
-		if items[i] == target {
+	for i < n {
+		if s[i] == target {
 			return true
 		}
 		i += 1

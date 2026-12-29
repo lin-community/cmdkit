@@ -1048,7 +1048,7 @@ fun TestExecNoisyChildAntiOomExitCodeAndTempDirCwd(t: ^testing.Test) {
 	}
 	t.Assert(cwdOut.IsSuccess())
 	t.Assert(cwdOut.stdout.Contains("safe-val-99"), "expected env token in output: " + cwdOut.stdout)
-	t.Equal(VERSION, "0.1.3")
+	t.Equal(VERSION, "0.1.4")
 }
 
 // #19: Concurrent subprocess execution, timeout kill, streaming, and limit enforcement under --race.
@@ -1126,4 +1126,89 @@ fun TestConcurrentSubprocessExecRace(t: ^testing.Test) {
 		}
 	}
 	t.Equal(passed, 4)
+}
+
+// #20: General IPv4/IPv6 formatting (non-loopback, RFC 5952 zero compression, single-zero preservation),
+// ss Netid-prefixed lines, lsof IPv6/UDP filtering, and ValidateCommandSpec env edge cases.
+@Test
+fun TestParsersGeneralIpv4Ipv6AndEnvEdgeCases(t: ^testing.Test) {
+	let procSample = "  sl  local_address rem_address   st\n" +
+		"   0: C0A801FE:0035 00000000:0000 0A 0 0 0 0 0 0 1 1\n" +
+		"   1: FFFFFFFF:FFFF 00000000:0000 0A 0 0 0 0 0 0 2 1\n" +
+		"   2: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A\n" +
+		"   3: B80D0120000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A\n" +
+		"   4: 000080FE000000000000000078563412:2328 00000000000000000000000000000000:0000 0A\n" +
+		"   5: B80D0120010000000300020005000400:01BB 00000000000000000000000000000000:0000 0A\n" +
+		"   6: 0000000000000000FFFF00000A01A8C0:1538 00000000000000000000000000000000:0000 0A\n"
+
+	let rows = match ParseLinuxProcNetTcp(procSample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseLinuxProcNetTcp general failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(rows.Len(), 7)
+	t.Equal(rows[0].addr, "254.1.168.192")
+	t.Equal(rows[0].port, 53)
+	t.Equal(rows[1].addr, "255.255.255.255")
+	t.Equal(rows[1].port, 65535)
+	t.Equal(rows[2].addr, "::")
+	t.Equal(rows[2].port, 80)
+	t.Equal(rows[3].addr, "2001:db8::1")
+	t.Equal(rows[3].port, 8080)
+	t.Equal(rows[4].addr, "fe80::1234:5678")
+	t.Equal(rows[4].port, 9000)
+	t.Equal(rows[5].addr, "2001:db8:0:1:2:3:4:5")
+	t.Equal(rows[5].port, 443)
+	t.Equal(rows[6].addr, "::ffff:192.168.1.10")
+	t.Equal(rows[6].port, 5432)
+
+	let ssSample = "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n" +
+		#"tcp   LISTEN 0      128    [::1]:8443         [::]:*            users:(("proxy",pid=9001,fd=9))\#n"# +
+		"udp   UNCONN 0      0      0.0.0.0:5353       0.0.0.0:*\n" +
+		#"tcp   LISTEN 0      64     *:9090             *:*               users:(("metrics",pid=111,fd=4))\#n"# +
+		#"tcp   LISTEN 0      64     10.0.0.5:9091      0.0.0.0:*         users:(("api",pid=222,fd=5))\#n"#
+	let ssRows = match ParseSsListeners(ssSample) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("ParseSsListeners Netid failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(ssRows.Len(), 3)
+	t.Equal(ssRows[0].proto, "tcp6")
+	t.Equal(ssRows[0].addr, "::1")
+	t.Equal(ssRows[0].port, 8443)
+	t.Equal(ssRows[0].pid, 9001)
+	t.Equal(ssRows[0].processName, "proxy")
+	t.Equal(ssRows[1].proto, "tcp6")
+	t.Equal(ssRows[1].addr, "*")
+	t.Equal(ssRows[1].port, 9090)
+	t.Equal(ssRows[1].pid, 111)
+	t.Equal(ssRows[1].processName, "metrics")
+	t.Equal(ssRows[2].proto, "tcp")
+	t.Equal(ssRows[2].addr, "10.0.0.5")
+	t.Equal(ssRows[2].port, 9091)
+	t.Equal(ssRows[2].pid, 222)
+	t.Equal(ssRows[2].processName, "api")
+
+	// ValidateCommandSpec env edge cases across all platforms.
+	let okEnv: Map[String, String] = [:]
+	okEnv.Set("PATH", "/usr/bin")
+	okEnv.Set("APP_ENV", "prod")
+	match ValidateCommandSpec(CommandSpec{ program: "echo"; args: ["ok"]; env: okEnv }, ExecPolicy{
+		allowedPrograms: ["echo"]
+		allowedEnvKeys: ["PATH", "APP_ENV"]
+		requireAllowlist: true
+	}) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("expected valid env spec to pass: " + e.ToString())
+	}
+	let badEq: Map[String, String] = [:]
+	badEq.Set("A=B", "1")
+	match ValidateCommandSpec(CommandSpec{ program: "echo"; env: badEq }, ExecPolicy{}) {
+		.Ok(_) => t.Error("expected InvalidInput for '=' in env key")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
 }

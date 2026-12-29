@@ -37,6 +37,25 @@ pub struct CommandRunner {
 	pub run: (CommandSpec) -> CommandOutput ! CmdKitError
 }
 
+@Inline
+@NoGC
+fun IsValidEnvKey(k: String) -> Bool {
+	let bs = k.Bytes()
+	let n = bs.Len()
+	if n == 0 {
+		return false
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if b == b'=' || b == 0u8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
 /// Validates a `CommandSpec` against `ExecPolicy` before launching any process.
 ///
 /// Rejects NUL bytes in `program`, `args`, `cwd`, and `env`; rejects empty or `=`-containing
@@ -52,32 +71,30 @@ pub fun ValidateCommandSpec(spec: CommandSpec, policy: ExecPolicy) -> Unit ! Cmd
 	if ContainsNulByte(spec.program) {
 		return .Err(CmdKitError.New(.InvalidInput, "program contains NUL byte"))
 	}
+	let args = spec.args.AsSlice()
 	var ai: I64 = 0
-	for ai < spec.args.Len() {
-		if ContainsNulByte(spec.args[ai]) {
+	for ai < args.Len() {
+		if ContainsNulByte(args[ai]) {
 			return .Err(CmdKitError.New(.InvalidInput, "argument contains NUL byte"))
 		}
 		ai += 1
 	}
-	if ContainsNulByte(spec.cwd) {
+	if spec.cwd.Len() > 0 && ContainsNulByte(spec.cwd) {
 		return .Err(CmdKitError.New(.InvalidInput, "cwd contains NUL byte"))
 	}
-	let keys = spec.env.Keys()
-	var ki: I64 = 0
-	for ki < keys.Len() {
-		let k = keys[ki]
-		if k.Len() == 0 || k.Contains("=") || ContainsNulByte(k) {
-			return .Err(CmdKitError.New(.InvalidInput, "invalid environment variable key"))
-		}
-		if let .Some(v) = spec.env.Get(k) {
+	if spec.env.Len() > 0 {
+		let checkEnvKeys = policy.allowedEnvKeys.Len() > 0
+		for k, v in spec.env {
+			if !IsValidEnvKey(k) {
+				return .Err(CmdKitError.New(.InvalidInput, "invalid environment variable key"))
+			}
 			if ContainsNulByte(v) {
 				return .Err(CmdKitError.New(.InvalidInput, "environment variable value contains NUL byte"))
 			}
+			if checkEnvKeys && !StringListContains(policy.allowedEnvKeys, k) {
+				return .Err(CmdKitError.New(.Forbidden, "environment variable key not allowed: " + k))
+			}
 		}
-		if policy.allowedEnvKeys.Len() > 0 && !StringListContains(policy.allowedEnvKeys, k) {
-			return .Err(CmdKitError.New(.Forbidden, "environment variable key not allowed: " + k))
-		}
-		ki += 1
 	}
 	if policy.requireAllowlist || policy.allowedPrograms.Len() > 0 {
 		if !StringListContains(policy.allowedPrograms, spec.program) {

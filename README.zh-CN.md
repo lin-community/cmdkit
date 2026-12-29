@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-"lin-community/cmdkit" = "0.1.2"
+"lin-community/cmdkit" = "0.1.4"
 ```
 
 ## 快速开始
@@ -70,6 +70,17 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 - `ReleasePort` 会拒绝终止 PID 不可用（`0`）或受保护（`<= 1`）的进程。
 - `ValidateServiceName` 除限制 `^[a-zA-Z0-9._@-]{1,128}$` 外，还额外拒绝 `..` 与前导 `-`（防选项注入）。
 - `DetectDefaultBackend()` 在 macOS 默认返回 `.Brew`，Linux 返回 `.Systemd`，Windows 返回 `.WindowsSc`，非 OS 目标返回 `.Unsupported`。
+
+## 性能基准
+
+实测于 Apple Silicon（`aarch64-macos`，`Lin 0.22.0-rc.1`，`lin bench . --samples 5 --time 200ms`）：
+
+| 基准项 | `0.1.3` | `0.1.4` | 加速比 | 堆分配 (`0.1.3 -> 0.1.4`) |
+|---|---|---|---|---|
+| `BenchParseLinuxProcNetTcp` | `12.3 us` (`74.3 MB/s`) | **`3.5 us`** (`259.3 MB/s`) | **3.51×** | `6.0 KB / 92a` -> **`819 B / 3a`** |
+| `BenchParseSsListeners` | `10.2 us` (`57.4 MB/s`) | **`3.7 us`** (`156.2 MB/s`) | **2.76×** | `3.2 KB / 48a` -> **`824 B / 3a`** |
+| `BenchParseLsofAndNetstat` | `11.0 us` (`72.7 MB/s`) | **`3.9 us`** (`203.7 MB/s`) | **2.82×** | `4.1 KB / 46a` -> **`608 B / 4a`** |
+| `BenchValidateCommandSpec` | `791.0 ns` | **`358.2 ns`** | **2.21×** | `112 B / 2a` -> **`0 B / 0a`** |
 
 ## 许可证
 

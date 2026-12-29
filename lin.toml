@@ -1,6 +1,6 @@
 [package]
 name = "cmdkit"
-version = "0.1.3"
+version = "0.1.4"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Pure-Lin safe local command execution, port probing, listening-table parsing, and cross-platform service control toolkit."

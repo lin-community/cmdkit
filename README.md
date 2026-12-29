@@ -17,7 +17,7 @@ Pure-Lin safe local command execution, port probing, listening-table parsing, an
 
 ```toml
 [dependencies]
-"lin-community/cmdkit" = "0.1.2"
+"lin-community/cmdkit" = "0.1.4"
 ```
 
 ## Quick Start
@@ -70,6 +70,17 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 - `ReleasePort` refuses to terminate processes whose PID is unavailable (`0`) or protected (`<= 1`).
 - Service names starting with `-` and containing `..` are rejected in addition to enforcing `^[a-zA-Z0-9._@-]{1,128}$`.
 - `DetectDefaultBackend()` returns `.Brew` on macOS, `.Systemd` on Linux, `.WindowsSc` on Windows, and `.Unsupported` on non-OS targets.
+
+## Benchmarks
+
+Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench . --samples 5 --time 200ms`):
+
+| Benchmark | `0.1.3` | `0.1.4` | Speedup | Heap / Allocs (`0.1.3 -> 0.1.4`) |
+|---|---|---|---|---|
+| `BenchParseLinuxProcNetTcp` | `12.3 us` (`74.3 MB/s`) | **`3.5 us`** (`259.3 MB/s`) | **3.51×** | `6.0 KB / 92a` -> **`819 B / 3a`** |
+| `BenchParseSsListeners` | `10.2 us` (`57.4 MB/s`) | **`3.7 us`** (`156.2 MB/s`) | **2.76×** | `3.2 KB / 48a` -> **`824 B / 3a`** |
+| `BenchParseLsofAndNetstat` | `11.0 us` (`72.7 MB/s`) | **`3.9 us`** (`203.7 MB/s`) | **2.82×** | `4.1 KB / 46a` -> **`608 B / 4a`** |
+| `BenchValidateCommandSpec` | `791.0 ns` | **`358.2 ns`** | **2.21×** | `112 B / 2a` -> **`0 B / 0a`** |
 
 ## License
 
