@@ -1,5 +1,7 @@
 # cmdkit
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin safe local command execution, port probing, listening-table parsing, and cross-platform service control toolkit.
 
 - **100% `[pure]`**: zero FFI, zero `unsafe`, zero external dependencies (only `std.process`, `std.net`, `std.fs`, `std.os`, `std.time`, `std.strings`).
@@ -7,11 +9,15 @@ Pure-Lin safe local command execution, port probing, listening-table parsing, an
 - **Portable**: Sans-IO listening table parsers compile on every Lin target including `wasm32`, `js`, and `bare`; OS executors gracefully return `CmdKitErrorKind.Unsupported` where unavailable.
 - **Testable**: closure-based `CommandRunner` ships with `NativeRunner(policy)` and `MockRunner(handler)` for deterministic offline CI tests.
 
+## Requirements
+
+- Lin `>= 0.22.0`
+
 ## Install
 
 ```toml
 [dependencies]
-cmdkit = ">=0.1.0"
+"lin-community/cmdkit" = "0.1.2"
 ```
 
 ## Quick Start
@@ -51,7 +57,7 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 
 ## Public API Overview
 
-- **Execution (`src/exec.lin`)**: `ExecPolicy`, `CommandSpec`, `CommandOutput`, `CommandRunner`, `ValidateCommandSpec`, `CheckOutputLimit`, `NativeRunner`, `MockRunner`.
+- **Execution (`src/exec.lin`)**: `ExecPolicy`, `CommandSpec`, `CommandOutput`, `CommandRunner`, `ValidateCommandSpec`, `CheckOutputLimit`, `NativeRunner`, `MockRunner`, `RunStatusWithTimeout`, `RunWithTimeout`, `RunStreaming`.
 - **Ports (`src/ports.lin`, `src/ports_parse.lin`)**: `PortBinding`, `FindFreePort`, `IsPortOpen`, `WaitPortReady`, `ParseLinuxProcNetTcp`, `ParseSsListeners`, `ParseLsofListeners`, `ParseWindowsNetstat`, `ListListeningPorts`, `FindPortOwner`.
 - **Services (`src/service.lin`)**: `ServiceBackend` (`Systemd`, `SystemdUser`, `Launchd`, `Brew`, `WindowsSc`), `ServiceState` (`Running`, `Stopped`, `Starting`, `Unknown`), `ServiceInfo`, `ValidateServiceName`, `DetectDefaultBackend`, `ServiceStatus`, `StartService`, `StopService`, `RestartService`.
 - **Processes (`src/proc.lin`)**: `KillPid` (hard-rejects `pid <= 1`), `ReleasePort`.
@@ -59,7 +65,7 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 
 ## Known Limitations
 
-- Lin `0.21.0` `std.process.Command` only provides synchronous `Status()` / `Output()`, so `cmdkit@0.1.0` cannot yet stream live stdout/stderr or enforce hard kill timeouts on hung child processes.
+- `RunStatusWithTimeout` runs with `Stdio.Null` and provides deterministic hard-kill latency (`timeoutMs` clamped against `I64_MAX / 1_000_000` overflow). `RunWithTimeout` and `RunStreaming` also kill and reap timed-out children; however, when sibling pipe-reader coroutines block on pipe reads, timer wakeups may wait until the child closes its pipes. Prefer `RunStatusWithTimeout` when deterministic hard-kill latency without captured stdout/stderr is required.
 - On Linux, `ListListeningPorts` prefers zero-subprocess `/proc/net/tcp` and `/proc/net/tcp6`, which report `pid = 0` and `processName = ""` because Linux does not map socket inodes to PIDs in `/proc/net/tcp*`. Use `ParseSsListeners` when `ss -ltnp` output is available.
 - `ReleasePort` refuses to terminate processes whose PID is unavailable (`0`) or protected (`<= 1`).
 - Service names starting with `-` and containing `..` are rejected in addition to enforcing `^[a-zA-Z0-9._@-]{1,128}$`.
