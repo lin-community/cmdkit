@@ -19,7 +19,7 @@ fun PlatformNowNanos() -> I64 {
 
 fun PlatformSleepMillis(_ms: I64) {}
 
-fun PlatformRunCommand(_spec: CommandSpec) -> CommandOutput ! CmdKitError {
+fun PlatformRunCommand(_spec: CommandSpec, _maxOutputBytes: I64) -> CommandOutput ! CmdKitError {
 	.Err(CmdKitError.New(.Unsupported, "process execution is not supported on this target"))
 }
 

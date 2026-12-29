@@ -10,19 +10,6 @@ import std.time
 
 const STREAM_CHUNK_BYTES: I64 = 4096
 const POLL_STEP_MS: I64 = 15
-const MAX_I64: I64 = 9223372036854775807
-const MAX_TIMEOUT_MS: I64 = 9223372036854 // MAX_I64 / 1_000_000
-
-/// Converts `timeoutMs` to nanoseconds without overflowing `I64`.
-fun TimeoutMsToNanos(timeoutMs: I64) -> I64 {
-	if timeoutMs <= 0 {
-		return 0
-	}
-	if timeoutMs >= MAX_TIMEOUT_MS {
-		return MAX_I64
-	}
-	timeoutMs * 1_000_000
-}
 
 fun MapProcessIoError(e: io.IoError) -> CmdKitError {
 	let kind: CmdKitErrorKind = match e.kind {
@@ -72,13 +59,8 @@ fun BuildProcessCommand(spec: CommandSpec) -> process.Command {
 	cmd
 }
 
-fun PlatformRunCommand(spec: CommandSpec) -> CommandOutput ! CmdKitError {
-	let cmd = BuildProcessCommand(spec)
-	let out = match cmd.Output() {
-		.Ok(o) => o
-		.Err(e) => return .Err(MapProcessIoError(e))
-	}
-	.Ok(CommandOutput{ exitCode: out.status; stdout: out.stdout; stderr: out.stderr })
+fun PlatformRunCommand(spec: CommandSpec, maxOutputBytes: I64) -> CommandOutput ! CmdKitError {
+	RunProcessManaged(spec, maxOutputBytes, 0, true, .None, .None)
 }
 
 // Uses Stdio.Null so callers that only need exit status avoid pipe allocation
@@ -140,7 +122,7 @@ fun DrainStdout(
 					break
 				}
 				let prev = (*totalBytes).FetchAdd(got)
-				if prev > maxOutputBytes || got > maxOutputBytes - prev {
+				if prev < 0 || prev > maxOutputBytes || got > maxOutputBytes - prev {
 					(*limitExceeded).Store(true)
 					break
 				}
@@ -190,7 +172,7 @@ fun DrainStderr(
 					break
 				}
 				let prev = (*totalBytes).FetchAdd(got)
-				if prev > maxOutputBytes || got > maxOutputBytes - prev {
+				if prev < 0 || prev > maxOutputBytes || got > maxOutputBytes - prev {
 					(*limitExceeded).Store(true)
 					break
 				}

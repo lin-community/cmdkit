@@ -109,7 +109,7 @@ pub fun NativeRunner(policy: ExecPolicy) -> CommandRunner {
 	CommandRunner{
 		run: (spec) => {
 			try ValidateCommandSpec(spec, policy)
-			let out = try PlatformRunCommand(spec)
+			let out = try PlatformRunCommand(spec, policy.maxOutputBytes)
 			try CheckOutputLimit(out, policy.maxOutputBytes)
 			.Ok(out)
 		}

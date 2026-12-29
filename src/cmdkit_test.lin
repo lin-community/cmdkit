@@ -19,6 +19,7 @@ fun ArgsEqual(actual: List[String], expected: List[String]) -> Bool {
 }
 
 // Keep concurrent --race test first per engineering standard C19.
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentParsersAndServiceValidationRace(t: ^testing.Test) {
 	let procSample = """
@@ -923,4 +924,206 @@ fun TestRunStreamingCallbacksAndGuards(t: ^testing.Test) {
 		}
 		t.Equal(code, 0)
 	}
+}
+
+// #18: Bounded anti-OOM capture kills runaway noisy child, empty/invalid env fail-closed,
+// exit-code propagation, and cwd in t.TempDir().
+@When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS && BuildTarget.IS_UNIX)
+@Test
+fun TestExecNoisyChildAntiOomExitCodeAndTempDirCwd(t: ^testing.Test) {
+	// 1. Empty program, empty env key, '=' in env key, NUL in env key all fail closed.
+	let runner = NativeRunner(ExecPolicy{ maxOutputBytes: 4096 })
+	match runner.run(CommandSpec{ program: "" }) {
+		.Ok(_) => t.Error("expected InvalidInput for empty program")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	let emptyKeyEnv: Map[String, String] = [:]
+	emptyKeyEnv.Set("", "val")
+	match runner.run(CommandSpec{ program: "/bin/echo"; env: emptyKeyEnv }) {
+		.Ok(_) => t.Error("expected InvalidInput for empty env key")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	let eqKeyEnv: Map[String, String] = [:]
+	eqKeyEnv.Set("BAD=KEY", "val")
+	match runner.run(CommandSpec{ program: "/bin/echo"; env: eqKeyEnv }) {
+		.Ok(_) => t.Error("expected InvalidInput for '=' in env key")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+	let nulKeyEnv: Map[String, String] = [:]
+	nulKeyEnv.Set("BAD\0KEY", "val")
+	match runner.run(CommandSpec{ program: "/bin/echo"; env: nulKeyEnv }) {
+		.Ok(_) => t.Error("expected InvalidInput for NUL in env key")
+		.Err(e) => t.Assert(e.kind == .InvalidInput)
+	}
+
+	// 2. Runaway noisy child (infinite stdout loop) MUST be killed promptly by bounded capture
+	//    without OOMing or hanging, in both NativeRunner and RunWithTimeout.
+	let noisySpec = CommandSpec{
+		program: "/bin/sh"
+		args: [
+			"-c",
+			"while true; do printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; done",
+		]
+	}
+	let t0 = PlatformNowNanos()
+	match runner.run(noisySpec) {
+		.Ok(_) => t.Error("expected LimitExceeded from NativeRunner on noisy child")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded, got " + e.ToString())
+	}
+	let elapsedNativeMs = (PlatformNowNanos() - t0) / 1_000_000
+	t.Assert(elapsedNativeMs < 1500, "noisy child must be killed promptly, got " + elapsedNativeMs.ToString() + "ms")
+
+	let t1 = PlatformNowNanos()
+	match RunWithTimeout(noisySpec, ExecPolicy{ maxOutputBytes: 4096 }, 3000) {
+		.Ok(_) => t.Error("expected LimitExceeded from RunWithTimeout on noisy child")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded, got " + e.ToString())
+	}
+	let elapsedToMs = (PlatformNowNanos() - t1) / 1_000_000
+	t.Assert(elapsedToMs < 1500, "RunWithTimeout noisy child must abort promptly, got " + elapsedToMs.ToString() + "ms")
+
+	// 3. Exact non-zero exit code propagation across all 4 execution entry points.
+	let exitSpec = CommandSpec{
+		program: "/bin/sh"
+		args: ["-c", "echo out42; echo err42 >&2; exit 42"]
+	}
+	let policy = ExecPolicy{ maxOutputBytes: 65536 }
+	let nOut = match NativeRunner(policy).run(exitSpec) {
+		.Ok(o) => o
+		.Err(e) => {
+			t.Fail("NativeRunner exit 42 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(nOut.exitCode, 42)
+	t.Assert(!nOut.IsSuccess())
+	t.Equal(nOut.stdout.Trim(), "out42")
+	t.Equal(nOut.stderr.Trim(), "err42")
+
+	let twOut = match RunWithTimeout(exitSpec, policy, 2000) {
+		.Ok(o) => o
+		.Err(e) => {
+			t.Fail("RunWithTimeout exit 42 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(twOut.exitCode, 42)
+
+	let stCode = match RunStatusWithTimeout(exitSpec, policy, 2000) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("RunStatusWithTimeout exit 42 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(stCode, 42)
+
+	let streamCode = match RunStreaming(exitSpec, policy, 2000, _s => {}, _s => {}) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("RunStreaming exit 42 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(streamCode, 42)
+
+	// 4. Execution inside t.TempDir() (0 /tmp) with explicit env propagation.
+	let workDir = t.TempDir()
+	let customEnv: Map[String, String] = [:]
+	customEnv.Set("CMDKIT_TOKEN", "safe-val-99")
+	let cwdOut = match RunWithTimeout(
+		CommandSpec{
+			program: "/bin/sh"
+			args: ["-c", #"pwd && printf '%s' "$CMDKIT_TOKEN""#]
+			cwd: workDir
+			env: customEnv
+		},
+		ExecPolicy{ maxOutputBytes: 4096; allowedEnvKeys: ["CMDKIT_TOKEN"] },
+		2000,
+	) {
+		.Ok(o) => o
+		.Err(e) => {
+			t.Fail("cwd/env RunWithTimeout failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(cwdOut.IsSuccess())
+	t.Assert(cwdOut.stdout.Contains("safe-val-99"), "expected env token in output: " + cwdOut.stdout)
+	t.Equal(VERSION, "0.1.3")
+}
+
+// #19: Concurrent subprocess execution, timeout kill, streaming, and limit enforcement under --race.
+@When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS && BuildTarget.IS_UNIX)
+@Test
+fun TestConcurrentSubprocessExecRace(t: ^testing.Test) {
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let wid = w
+		tasks.Push(spawn {
+			var ok = true
+			let policy = ExecPolicy{ maxOutputBytes: 16384 }
+			var iter: I64 = 0
+			for iter < 4 {
+				let tag = "w-" + wid.ToString() + "-" + iter.ToString()
+				match RunWithTimeout(CommandSpec{ program: "/bin/echo"; args: [tag] }, policy, 2000) {
+					.Ok(o) => {
+						if !o.IsSuccess() || o.stdout.Trim() != tag {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match RunStatusWithTimeout(CommandSpec{ program: "/usr/bin/true" }, policy, 2000) {
+					.Ok(c) => {
+						if c != 0 {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				let streamed = StringBuilder.New()
+				match RunStreaming(
+					CommandSpec{ program: "/bin/echo"; args: [tag] },
+					policy,
+					2000,
+					s => streamed.Append(s),
+					_e => {},
+				) {
+					.Ok(c) => {
+						if c != 0 || streamed.Build().Trim() != tag {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				iter += 1
+			}
+			// One concurrent timeout kill per worker.
+			match RunWithTimeout(CommandSpec{ program: "/bin/sleep"; args: ["5"] }, policy, 120) {
+				.Ok(_) => {
+					ok = false
+				}
+				.Err(e) => {
+					if e.kind != .Timeout {
+						ok = false
+					}
+				}
+			}
+			ok
+		})
+		w += 1
+	}
+	var passed: I64 = 0
+	for tk in tasks {
+		if tk.Join() {
+			passed += 1
+		}
+	}
+	t.Equal(passed, 4)
 }

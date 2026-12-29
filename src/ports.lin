@@ -40,13 +40,15 @@ pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> U
 	}
 	let stepMs = if pollMs == 0 { 10 } else { pollMs }
 	let startNs = PlatformNowNanos()
-	let deadlineNs = startNs + timeoutMs * 1_000_000
+	let timeoutNs = TimeoutMsToNanos(timeoutMs)
 	for true {
-		let nowNs = PlatformNowNanos()
+		let elapsedNs = PlatformNowNanos() - startNs
 		let remMs = if timeoutMs == 0 {
 			50
+		} else if elapsedNs >= timeoutNs {
+			0
 		} else {
-			(deadlineNs - nowNs) / 1_000_000
+			(timeoutNs - elapsedNs) / 1_000_000
 		}
 		let probeMs = if remMs > 200 {
 			200
@@ -60,11 +62,11 @@ pub fun WaitPortReady(host: String, port: I64, timeoutMs: I64, pollMs: I64) -> U
 		if PlatformTcpProbe(host, port, probeMs) {
 			return .Ok(.())
 		}
-		let afterNs = PlatformNowNanos()
-		if afterNs >= deadlineNs {
+		let afterElapsedNs = PlatformNowNanos() - startNs
+		if afterElapsedNs >= timeoutNs {
 			return .Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
 		}
-		let leftMs = (deadlineNs - afterNs) / 1_000_000
+		let leftMs = (timeoutNs - afterElapsedNs) / 1_000_000
 		if leftMs <= 0 {
 			return .Err(CmdKitError.New(.Timeout, "timed out waiting for " + host + ":" + port.ToString()))
 		}

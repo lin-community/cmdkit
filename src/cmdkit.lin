@@ -7,7 +7,21 @@
 //! - Sans-IO listening table parsers work on every target including `wasm32`, `js`, and `bare`.
 
 /// Current package version.
-pub const VERSION: String = "0.1.1"
+pub const VERSION: String = "0.1.3"
+
+const MAX_I64: I64 = 9223372036854775807
+const MAX_TIMEOUT_MS: I64 = 9223372036854 // MAX_I64 / 1_000_000
+
+/// Converts `timeoutMs` to nanoseconds without overflowing `I64`.
+fun TimeoutMsToNanos(timeoutMs: I64) -> I64 {
+	if timeoutMs <= 0 {
+		return 0
+	}
+	if timeoutMs >= MAX_TIMEOUT_MS {
+		return MAX_I64
+	}
+	timeoutMs * 1_000_000
+}
 
 /// Default maximum combined stdout/stderr capture size (1 MiB).
 pub const DEFAULT_MAX_OUTPUT_BYTES: I64 = 1_048_576
