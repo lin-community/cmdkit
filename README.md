@@ -17,7 +17,7 @@ Pure-Lin safe local command execution, port probing, listening-table parsing, an
 
 ```toml
 [dependencies]
-"lin-community/cmdkit" = "0.1.4"
+"lin-community/cmdkit" = "0.1.6"
 ```
 
 ## Quick Start
@@ -58,7 +58,7 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 ## Public API Overview
 
 - **Execution (`src/exec.lin`)**: `ExecPolicy`, `CommandSpec`, `CommandOutput`, `CommandRunner`, `ValidateCommandSpec`, `CheckOutputLimit`, `NativeRunner`, `MockRunner`, `RunStatusWithTimeout`, `RunWithTimeout`, `RunStreaming`.
-- **Ports (`src/ports.lin`, `src/ports_parse.lin`)**: `PortBinding`, `FindFreePort`, `IsPortOpen`, `WaitPortReady`, `ParseLinuxProcNetTcp`, `ParseSsListeners`, `ParseLsofListeners`, `ParseWindowsNetstat`, `ListListeningPorts`, `FindPortOwner`.
+- **Ports (`src/ports.lin`, `src/ports_parse.lin`, `src/ports_parse_util.lin`)**: `PortBinding`, `FindFreePort`, `IsPortOpen`, `WaitPortReady`, `ParseLinuxProcNetTcp`, `ParseSsListeners`, `ParseLsofListeners`, `ParseWindowsNetstat`, `ListListeningPorts`, `FindPortOwner`.
 - **Services (`src/service.lin`)**: `ServiceBackend` (`Systemd`, `SystemdUser`, `Launchd`, `Brew`, `WindowsSc`), `ServiceState` (`Running`, `Stopped`, `Starting`, `Unknown`), `ServiceInfo`, `ValidateServiceName`, `DetectDefaultBackend`, `ServiceStatus`, `StartService`, `StopService`, `RestartService`.
 - **Processes (`src/proc.lin`)**: `KillPid` (hard-rejects `pid <= 1`), `ReleasePort`.
 - **Errors (`src/cmdkit.lin`)**: `CmdKitErrorKind`, `CmdKitError`, `VERSION`, `DEFAULT_MAX_OUTPUT_BYTES`, `MAX_PARSE_INPUT_BYTES`.
@@ -73,14 +73,14 @@ let info = cmdkit.ServiceStatus(mock, .Systemd, "nginx")
 
 ## Benchmarks
 
-Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench . --samples 5 --time 200ms`):
+Measured on Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `lin bench --opt speed --time 100ms --samples 3 .`, `v0.1.6`):
 
-| Benchmark | `0.1.3` | `0.1.4` | Speedup | Heap / Allocs (`0.1.3 -> 0.1.4`) |
-|---|---|---|---|---|
-| `BenchParseLinuxProcNetTcp` | `12.3 us` (`74.3 MB/s`) | **`3.5 us`** (`259.3 MB/s`) | **3.51×** | `6.0 KB / 92a` -> **`819 B / 3a`** |
-| `BenchParseSsListeners` | `10.2 us` (`57.4 MB/s`) | **`3.7 us`** (`156.2 MB/s`) | **2.76×** | `3.2 KB / 48a` -> **`824 B / 3a`** |
-| `BenchParseLsofAndNetstat` | `11.0 us` (`72.7 MB/s`) | **`3.9 us`** (`203.7 MB/s`) | **2.82×** | `4.1 KB / 46a` -> **`608 B / 4a`** |
-| `BenchValidateCommandSpec` | `791.0 ns` | **`358.2 ns`** | **2.21×** | `112 B / 2a` -> **`0 B / 0a`** |
+| Benchmark | Median | Throughput | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchParseLinuxProcNetTcp` | `4.4 us` | `205.6 MB/s` | `826 B` | `3` |
+| `BenchParseSsListeners` | `4.8 us` | `122.9 MB/s` | `814 B` | `3` |
+| `BenchParseLsofAndNetstat` | `4.5 us` | `179.1 MB/s` | `610 B` | `4` |
+| `BenchValidateCommandSpec` | `400.7 ns` | — | `0 B` | `0` |
 
 ## License
 
